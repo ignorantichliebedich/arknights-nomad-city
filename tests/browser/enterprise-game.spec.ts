@@ -3,21 +3,7 @@ import { test, expect } from "./fixtures/test.ts";
 import type { BrowserContext, Page } from "./fixtures/test.ts";
 import type { RoomView } from "../../apps/web/src/network.ts";
 import { RULES_VERSION } from "../../packages/rules/src/data.ts";
-
-function observeSocket() {
-  const NativeSocket = window.WebSocket;
-  class ObservedSocket extends NativeSocket {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols);
-      (window as any).__gameSocket = this;
-      this.addEventListener("message", (event) => {
-        const message = JSON.parse(event.data);
-        if (message.type === "state") (window as any).__gameRoom = message.room;
-      });
-    }
-  }
-  window.WebSocket = ObservedSocket;
-}
+import { observeSocket } from "./fixtures/state-observer.ts";
 
 for (const count of [2, 3, 4])
   test(`${count} 人正式企业扩展：自然建房至八回合结算`, async ({
@@ -81,6 +67,27 @@ for (const count of [2, 3, 4])
         const view: RoomView = await tab.evaluate(
           () => (window as any).__gameRoom,
         );
+        // A client places influence by itself when only one site is left,
+        // so the game can move on between two reads: follow it, and never
+        // race that automatic placement with a command of our own.
+        if (view.revision > current.revision) {
+          current = view;
+          continue;
+        }
+        if (
+          view.game!.decision?.kind === "place" &&
+          view.game!.actions.length > 0 &&
+          view.game!.actions.every(
+            (a) => a.target && a.target === view.game!.actions[0].target,
+          )
+        ) {
+          await tab.waitForFunction(
+            (revision) => (window as any).__gameRoom?.revision > revision,
+            view.revision,
+          );
+          current = await tab.evaluate(() => (window as any).__gameRoom);
+          continue;
+        }
         const game = view.game!;
         expect(game.rulesVersion).toBe(RULES_VERSION);
         if (game.activeLab != null) observedDepartments.add(game.activeLab);
@@ -118,9 +125,9 @@ for (const count of [2, 3, 4])
           action,
           `缺少合法行动：${game.phase} / ${choice?.kind}`,
         ).toBeDefined();
-        current = await tab.evaluate(
+        const sent = await tab.evaluate(
           ({ command, revision }) =>
-            new Promise<RoomView>((resolve, reject) => {
+            new Promise<RoomView | null>((resolve, reject) => {
               const socket: WebSocket = (window as any).__gameSocket;
               const timer = setTimeout(() => {
                 socket.removeEventListener("message", receive);
@@ -131,15 +138,20 @@ for (const count of [2, 3, 4])
                 if (message.type === "error") {
                   clearTimeout(timer);
                   socket.removeEventListener("message", receive);
-                  reject(new Error(message.message));
+                  // The client moved first (it picks free harvest sites and
+                  // a last placement by itself): read the new state instead.
+                  if (String(message.message).includes("房间状态已更新"))
+                    resolve(null);
+                  else reject(new Error(message.message));
                 }
                 if (
-                  message.type === "state" &&
-                  message.room.revision > revision
+                  (message.type === "state" ||
+                    message.type === "state-delta") &&
+                  (window as any).__gameRoom.revision > revision
                 ) {
                   clearTimeout(timer);
                   socket.removeEventListener("message", receive);
-                  resolve(message.room);
+                  resolve((window as any).__gameRoom);
                 }
               }
               socket.addEventListener("message", receive);
@@ -154,6 +166,14 @@ for (const count of [2, 3, 4])
             }),
           { command: action!.command, revision: view.revision },
         );
+        if (sent) current = sent;
+        else {
+          await tab.waitForFunction(
+            (revision) => (window as any).__gameRoom?.revision > revision,
+            view.revision,
+          );
+          current = await tab.evaluate(() => (window as any).__gameRoom);
+        }
       }
       if (count !== 3) {
         expect(current.game!.activeEnterprises).toContain("rhine");

@@ -1,5 +1,9 @@
+import { assetUrl } from "../resource-media.ts";
 import {
+  createContext,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -11,29 +15,67 @@ import {
   redZoneOpensAt,
 } from "../../../../packages/rules/src/data.ts";
 import type { PlayerView } from "../../../../packages/rules/src/types.ts";
+import { entrepreneurPresentation } from "../entrepreneur.ts";
+import { EntrepreneurPortrait } from "./EntrepreneurPortrait.tsx";
+import presidentPiece from "virtual:president-piece";
 
-export function FlipNumber({ value }: { value: number }) {
+function counterDigits(value: number) {
+  const digits = String(value);
+  return (
+    <>
+      <i>{digits.slice(0, -1)}</i>
+      <i>{digits.slice(-1)}</i>
+    </>
+  );
+}
+
+/**
+ * Which timeline the numbers on the table belong to: the live game, or one
+ * moment of a review. When it changes, the whole table was swapped at once,
+ * so a number that differs did not change and is not animated as a change.
+ */
+export const NumberTimeline = createContext("live");
+
+export function FlipNumber({
+  value,
+  splitDial = false,
+}: {
+  value: number;
+  splitDial?: boolean;
+}) {
+  const timeline = useContext(NumberTimeline);
   const previous = useRef(value);
+  const previousTimeline = useRef(timeline);
   const [change, setChange] = useState<{ from: number; delta: number } | null>(
     null,
   );
-  useEffect(() => {
-    if (previous.current === value) return;
-    setChange({ from: previous.current, delta: value - previous.current });
+  useLayoutEffect(() => {
+    const from = previous.current;
+    const jumped = previousTimeline.current !== timeline;
+    previousTimeline.current = timeline;
+    if (from === value) return;
     previous.current = value;
-    const timer = setTimeout(() => setChange(null), 900);
+    if (
+      jumped ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setChange(null);
+      return;
+    }
+    setChange({ from, delta: value - from });
+    const timer = setTimeout(() => setChange(null), 600);
     return () => clearTimeout(timer);
-  }, [value]);
+  }, [value, timeline]);
   return (
     <span
       className={`flip-number ${change ? (change.delta > 0 ? "number-up" : "number-down") : ""}`}
     >
       {change && (
         <span className="flip-before" aria-hidden="true" key={`old:${value}`}>
-          {change.from}
+          {splitDial ? counterDigits(change.from) : change.from}
         </span>
       )}
-      <strong key={value}>{value}</strong>
+      <strong key={value}>{splitDial ? counterDigits(value) : value}</strong>
       {change && (
         <em className="number-delta" aria-hidden="true" key={`delta:${value}`}>
           {change.delta > 0 ? "+" : ""}
@@ -51,24 +93,13 @@ export function PresidentBadge({ compact = false }: { compact?: boolean }) {
       title="大总统 · 本回合起始玩家"
     >
       <span className="president-model">
-        {!compact && (
-          <span className="president-depth" aria-hidden="true">
-            {Array.from({ length: 7 }, (_, i) => (
-              <img
-                src="/assets/president.webp"
-                alt=""
-                key={i}
-                style={{ transform: `translateZ(${-i}px)` }}
-              />
-            ))}
-          </span>
-        )}
         <img
           className="president-face"
-          src="/assets/president.webp"
-          alt="大总统"
+          src={presidentPiece}
+          alt="大总统立体雕像 · 本回合起始玩家"
+          width="360"
+          height="520"
         />
-        {!compact && <span className="president-plinth" aria-hidden="true" />}
       </span>
       {!compact && <b>大总统</b>}
     </span>
@@ -86,6 +117,7 @@ export function ActiveEntrepreneur({
 }) {
   const player = game.players.find((p) => p.id === activeId);
   if (!player) return null;
+  const expert = entrepreneurPresentation(player).identity;
   return (
     <div
       className="entrepreneur-station"
@@ -93,15 +125,19 @@ export function ActiveEntrepreneur({
     >
       {children}
       <div className="active-entrepreneur">
-        <img
+        <EntrepreneurPortrait
           className="entrepreneur-bust"
-          key={player.id}
-          src={`/assets/entrepreneur-bust-${player.seat}.webp`}
-          alt={`当班企业家：${player.name}`}
+          key={`${player.id}:${expert?.id ?? ""}`}
+          player={player}
+          variant="bust"
         />
         {game.players[game.first]?.id === player.id && <PresidentBadge />}
         <div className="active-entrepreneur-caption">
-          <small>{game.phase === "finished" ? "拓荒结束" : "当班企业家"}</small>
+          <small>
+            {game.phase === "finished"
+              ? "拓荒结束"
+              : (expert?.name ?? "当班企业家")}
+          </small>
           <strong>
             {PLAYER_SYMBOLS[player.seat]} {player.name}
           </strong>
@@ -169,6 +205,52 @@ export function TurnAnnouncement({ game }: { game: PlayerView }) {
   );
 }
 
+/** The round track, standing along the map's left edge. */
+export function RoundRail({ game }: { game: PlayerView }) {
+  const finished = game.phase === "finished";
+  const red = redZoneOpensAt(game.players.length);
+  return (
+    <ol
+      className="round-rail"
+      aria-label={
+        finished ? "回合轨：已到终局" : `回合轨：第 ${game.round} / 8 回合`
+      }
+    >
+      {Array.from({ length: 8 }, (_, i) => {
+        const round = i + 1;
+        const current = !finished && game.round === round;
+        const past = finished || round < game.round;
+        return (
+          <li
+            key={round}
+            className={[
+              current ? "current" : "",
+              past ? "past" : "",
+              round >= red ? "red-open" : "",
+              round === red ? "red-start" : "",
+            ].join(" ")}
+            aria-current={current ? "step" : undefined}
+            title={
+              round === red
+                ? `第 ${round} 回合起可探索红区`
+                : `第 ${round} 回合`
+            }
+          >
+            {round}
+          </li>
+        );
+      })}
+      <li
+        className={`final ${finished ? "current" : ""}`}
+        aria-current={finished ? "step" : undefined}
+        title="终局计分"
+      >
+        终
+      </li>
+    </ol>
+  );
+}
+
 export function BoardEdgeHints({
   game,
   expanded = false,
@@ -177,8 +259,28 @@ export function BoardEdgeHints({
   expanded?: boolean;
 }) {
   const [pinned, setPinned] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pinned) return;
+    // A pinned sheet closes on Esc or on a press anywhere else on the table.
+    const away = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setPinned(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPinned(false);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [pinned]);
   return (
-    <div className={`board-edge-hints ${pinned || expanded ? "pinned" : ""}`}>
+    <div
+      ref={root}
+      className={`board-edge-hints ${pinned || expanded ? "pinned" : ""}`}
+    >
       {!expanded && (
         <button
           aria-expanded={pinned}
@@ -200,7 +302,9 @@ export function BoardEdgeHints({
           </span>
         </div>
         <img
-          src={`/assets/board-hint-${game.players.length === 4 ? 4 : 3}.webp`}
+          src={assetUrl(
+            `/assets/board-hint-${game.players.length === 4 ? 4 : 3}.webp`,
+          )}
           alt="官方地图上的终局区域分数、资源兑换与回合提示"
         />
         <p>

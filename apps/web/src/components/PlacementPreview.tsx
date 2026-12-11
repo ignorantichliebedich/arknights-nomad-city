@@ -20,25 +20,35 @@ export function placementOptions(game: PlayerView): InfluencePlacement[] {
   return game.influencePlacements ?? [];
 }
 
+/**
+ * Confirms a placement on one site. Free slots on a site are interchangeable,
+ * so the player picks only the site and its first free slot is used.
+ */
 export function PlacementPreview({
   game,
   selected,
   disabled,
-  onSelect,
   onCancel,
   onCommit,
 }: {
   game: PlayerView;
   selected: InfluencePlacement;
   disabled: boolean;
-  onSelect: (choice: InfluencePlacement) => void;
   onCancel: () => void;
   onCommit: () => void;
 }) {
-  const slots = placementOptions(game).filter(
-    (choice) => choice.target === selected.target,
-  );
   const me = game.players.find((p) => p.id === game.me)!;
+  const paul = me.oripathy?.entrepreneur === "paul" ? me.oripathy : null;
+  const gang = paul ? 4 - paul.gangSlots.length : 0;
+  const ordinary = paul?.dilemmas.some((d) => d.round === 3)
+    ? 0
+    : me.availableMarkers;
+  const markerCost =
+    gang > 0
+      ? ordinary > 0
+        ? `使用 1 枚标记 · 普通 ${ordinary} / 帮派 ${gang}，落子时选择`
+        : `使用 1 枚帮派标记 · 储备 ${gang} → ${gang - 1}`
+      : `使用 1 枚影响力标记 · 储备 ${ordinary} → ${ordinary - 1}`;
   return (
     <section className="placement-panel" aria-label="影响力放置确认">
       <header>
@@ -51,24 +61,7 @@ export function PlacementPreview({
           放置影响力 <span>{selected.target}</span>
         </h3>
       </header>
-      <p>
-        使用 1 枚影响力标记 · 储备 {me.availableMarkers} →{" "}
-        {me.availableMarkers - 1}
-      </p>
-      {slots.length > 1 && (
-        <div className="placement-slots" role="group" aria-label="选择空位">
-          {slots.map((choice) => (
-            <button
-              key={choice.optionId}
-              disabled={disabled}
-              aria-pressed={choice.optionId === selected.optionId}
-              onClick={() => onSelect(choice)}
-            >
-              空位 {Number(choice.optionId.split(":").at(-1)) + 1}
-            </button>
-          ))}
-        </div>
-      )}
+      <p>{markerCost}</p>
       <div className="placement-controls">
         <button
           className="secondary-button"

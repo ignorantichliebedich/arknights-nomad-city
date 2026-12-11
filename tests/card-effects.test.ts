@@ -9,6 +9,7 @@ import {
   FACILITIES,
   PATTERNS,
   ROLES,
+  ROLE_BY_ID,
   VERIFIED_ENTERPRISES,
 } from "../packages/rules/src/data.ts";
 import type { GameState, Resource, Step } from "../packages/rules/src/types.ts";
@@ -69,7 +70,9 @@ function effect(s: GameState, steps: Step[]) {
 
 describe("设施牌面与入场结算", () => {
   it.each(
-    FACILITIES.filter((f) => f.id !== "core" && !f.id.startsWith("extension-")),
+    FACILITIES.filter(
+      (f) => !f.oripathy && f.id !== "core" && !f.id.startsWith("extension-"),
+    ),
   )("$name（$id）：支付、入城、结算及市场即时补牌", (card) => {
     let s = fixture();
     s.market = [`${card.id}@test`];
@@ -205,7 +208,7 @@ describe("角色的策略、计谋与持续状态", () => {
     },
   );
   it.each(
-    ROLES.flatMap((r) =>
+    ROLES.filter((r) => !r.oripathy).flatMap((r) =>
       ["strategy", "tactic"].map((mode) => ({ role: r.id, mode })),
     ),
   )(
@@ -220,6 +223,37 @@ describe("角色的策略、计谋与持续状态", () => {
       expect(s.queue).toEqual([]);
     },
   );
+  it("极境策略：最少的基础资源只有一种时直接获得，并列时才选择", () => {
+    let s = fixture();
+    s.players[0].selected = "elysium";
+    s.players[0].wallet = { ...s.players[0].wallet, rock: 3, ore: 5, iron: 7 };
+    s = applyCommand(s, "p0", { type: "role", mode: "strategy" });
+    expect(s.decision?.kind).not.toBe("least");
+    expect(s.players[0].wallet.rock).toBe(7);
+    let tie = fixture();
+    tie.players[0].selected = "elysium";
+    tie.players[0].wallet = {
+      ...tie.players[0].wallet,
+      rock: 2,
+      ore: 2,
+      iron: 7,
+    };
+    tie = applyCommand(tie, "p0", { type: "role", mode: "strategy" });
+    expect(tie.decision?.kind).toBe("least");
+    expect(tie.decision!.options.map((o) => o.id)).toEqual(["rock", "ore"]);
+  });
+  it("可露希尔策略：获得各 1 个基础资源，并触发一个已解锁的企业特效", () => {
+    let s = fixture();
+    s.players[0].selected = "closure";
+    s = applyCommand(s, "p0", { type: "role", mode: "strategy" });
+    expect(s.players[0].wallet).toMatchObject({
+      rock: 101,
+      ore: 101,
+      iron: 101,
+    });
+    expect(s.decision!.kind).toBe("trigger");
+    expect(s.players[0].enterprise.heide).toBe(5);
+  });
   it("异客只取走对手实际持有的基础资源，双方各得一分", () => {
     let s = fixture();
     s.players[0].selected = "passenger";
@@ -449,37 +483,40 @@ describe("企业升级与连锁裁定", () => {
 });
 
 describe("城市样式和收尾边界", () => {
-  it.each(PATTERNS)("$name：宣告得分和特殊行动可自动裁定", (pattern) => {
-    let s = fixture();
-    s.patterns = [pattern.id];
-    s.players[0].built = {};
-    for (const [row, col, colors] of pattern.shape) {
-      const id =
-        colors.split("|")[0] === "blue"
-          ? "trade"
-          : colors.split("|")[0] === "red"
-            ? "garage"
-            : "industrial";
-      s.players[0].built[String(row * 3 + col)] = { cardId: id, used: false };
-    }
-    s = settle(
-      applyCommand(s, "p0", { type: "declare", patternId: pattern.id }),
-    );
-    expect(s.players[0].wallet.score).toBe(pattern.score);
-    expect(s.players[0].claims[0].uses).toBe(pattern.level === 2 ? 2 : -1);
-    if (pattern.effect !== "relay") {
+  it.each(PATTERNS.filter((p) => !p.oripathy))(
+    "$name：宣告得分和特殊行动可自动裁定",
+    (pattern) => {
+      let s = fixture();
+      s.patterns = [pattern.id];
+      s.players[0].built = {};
+      for (const [row, col, colors] of pattern.shape) {
+        const id =
+          colors.split("|")[0] === "blue"
+            ? "trade"
+            : colors.split("|")[0] === "red"
+              ? "garage"
+              : "industrial";
+        s.players[0].built[String(row * 3 + col)] = { cardId: id, used: false };
+      }
       s = settle(
-        applyCommand(s, "p0", { type: "special", patternId: pattern.id }),
+        applyCommand(s, "p0", { type: "declare", patternId: pattern.id }),
       );
-      expect(s.players[0].claims[0].cooldown).toBe(1);
-      expect(s.queue).toEqual([]);
-    } else
-      expect(s.players[0].wallet).toMatchObject({
-        rock: 101,
-        ore: 101,
-        iron: 101,
-      });
-  });
+      expect(s.players[0].wallet.score).toBe(pattern.score);
+      expect(s.players[0].claims[0].uses).toBe(pattern.level === 2 ? 2 : -1);
+      if (pattern.effect !== "relay") {
+        s = settle(
+          applyCommand(s, "p0", { type: "special", patternId: pattern.id }),
+        );
+        expect(s.players[0].claims[0].cooldown).toBe(1);
+        expect(s.queue).toEqual([]);
+      } else
+        expect(s.players[0].wallet).toMatchObject({
+          rock: 101,
+          ore: 101,
+          iron: 101,
+        });
+    },
+  );
   it("工业中枢消费一次特殊行动，提供两次普通主要行动且本轮禁用角色", () => {
     let s = fixture();
     s.players[0].claims = [
@@ -531,10 +568,45 @@ describe("城市样式和收尾边界", () => {
     s = effect(s, [{ kind: "cleanup", actor: "p0" }]);
     expect(s.decision!.kind).toBe("cleanup-order");
     expect(s.decision!.options).toHaveLength(2);
+    // Each option says which effect it is.
+    expect(s.decision!.options.map((o) => o.label)).toEqual([
+      "收回 1 个临时放置的影响力",
+      "泥岩：支付 2 源岩，放置 1 个影响力",
+    ]);
     const next = choose(s, "1");
     const restored = choose(JSON.parse(JSON.stringify(s)), "1");
     expect(restored).toEqual(next);
     expect(next.decision!.kind).toBe("optional");
+  });
+  it("收尾顺序和收回时都标出效果来源，例如 W 策略的收尾移除", () => {
+    let s = fixture();
+    s.players[0].selected = "w";
+    s = settle(applyCommand(s, "p0", { type: "role", mode: "strategy" }));
+    const w = ROLE_BY_ID.w.name;
+    expect(s.scheduled.map((v) => v.step.data?.source)).toEqual([
+      `${w} · 策略`,
+    ]);
+    s.players[0].persistent = [{ roleId: "mudrock", markers: 0, stash: [] }];
+    s = effect(s, [{ kind: "cleanup", actor: "p0" }]);
+    expect(s.decision!.options.map((o) => o.label)).toEqual([
+      `${w} · 策略：收回 2 个临时放置的影响力`,
+      "泥岩：支付 2 源岩，放置 1 个影响力",
+    ]);
+    s = choose(s, "0");
+    expect(s.decision!.title).toBe(`${w} · 策略 · 移除影响力 · 剩 2 次`);
+  });
+  it("影响力被移除后，多萝西的存入提示写明谁用什么移除了哪里的影响力", () => {
+    let s = fixture();
+    s.players[1].persistent = [{ roleId: "dorothy", markers: 0, stash: [] }];
+    s.sites["A-02"].slots[0] = "p1";
+    s = effect(s, [
+      { kind: "cause", actor: "p0", data: { text: "W · 策略" } },
+      { kind: "remove-at", actor: "p0", data: { slot: "A-02:0" } },
+    ]);
+    expect(s.decision!.playerId).toBe("p1");
+    expect(s.decision!.title).toBe(
+      `在 A-02 的影响力被 ${s.players[0].name}（W · 策略）移除 · 多萝西：是否将被移除的影响力存入角色牌`,
+    );
   });
   it("最终同分按金券、至纯源石决定，共同胜利也可复现", () => {
     let s = fixture();
@@ -588,5 +660,27 @@ describe("事件牌分支", () => {
           expect(s.players[0].wallet[key as Resource]).toBe(initial + value);
         }
     }
+  });
+  it("采集平台残骸（企业扩展）：失去 1 分，选一家企业提升一级并触发其企业特效", () => {
+    let s = fixture();
+    const node = s.board.nodes.find((n) => n.tier === "red")!.id;
+    s.sites[node].resource = null;
+    s.eventDecks.red = ["red-2"];
+    s.players[0].wallet.score = 3;
+    s.players[0].enterprise.heide = 3;
+    s = effect(s, [{ kind: "discover", actor: "p0", data: { node } }]);
+    expect(s.decision!.options[0].label).toBe(
+      "失去 1 分，选择一家企业提升一级并触发其企业特效",
+    );
+    s = choose(s, "0");
+    expect(s.decision!.kind).toBe("upgrade-trigger");
+    s = choose(s, "heide");
+    expect(s.players[0].enterprise.heide).toBe(4);
+    expect(s.players[0].wallet.score).toBe(2);
+    // The effect to trigger comes from the same enterprise.
+    expect(s.decision!.kind).toBe("trigger");
+    expect(s.decision!.options.every((o) => o.id.startsWith("heide:"))).toBe(
+      true,
+    );
   });
 });

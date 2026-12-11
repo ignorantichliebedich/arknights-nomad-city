@@ -96,7 +96,7 @@ test("八家企业原板与等级能力可读，科室和玩家预览不改变�
       })
       .click();
     await expect(page.locator(".enterprise-step")).toHaveCount(6);
-    const art = page.locator(".enterprise-original-board img");
+    const art = page.locator('.enterprise-original-board img[alt$="企业板"]');
     await expect(art).toHaveJSProperty("naturalWidth", 650);
     await expect(art).toHaveJSProperty("naturalHeight", 1850);
     await expect(page.locator(".enterprise-level-token")).toHaveCount(4);
@@ -174,7 +174,7 @@ test("八家企业原板与等级能力可读，科室和玩家预览不改变�
       })
       .click();
     await expect(
-      page.locator(".enterprise-original-board img"),
+      page.locator('.enterprise-original-board img[alt$="企业板"]'),
     ).toHaveJSProperty("naturalWidth", 650);
     await expect(page.locator(".enterprise-step")).toHaveCount(6);
     await expect(
@@ -190,9 +190,11 @@ test("八家企业原板与等级能力可读，科室和玩家预览不改变�
   await expect(
     page.locator('.enterprise-step[data-level="3"]'),
   ).toHaveAttribute("data-kind", "effect");
-  await expect(page.locator('.enterprise-step[data-level="3"]')).toContainText(
-    "获得 1 分",
-  );
+  await expect(
+    page
+      .locator('.enterprise-step[data-level="3"]')
+      .getByRole("img", { name: "1 分" }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "查看雷神工业企业板", exact: true })
     .click();

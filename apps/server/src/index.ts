@@ -13,11 +13,14 @@ const app = createGameServer({
   backupDirectory: process.env.BACKUP_DIR ?? resolve("backups"),
   allowedOrigins: process.env.ALLOWED_ORIGINS?.split(",").filter(Boolean),
   trustProxy: process.env.TRUST_PROXY === "true",
+  botWorkers: integer("BOT_WORKERS", 1),
   securityLimits: {
     maxRooms: integer("MAX_ROOMS", 1000),
     maxConnections: integer("MAX_WS_CONNECTIONS", 128),
     maxPerIp: integer("MAX_WS_PER_IP", 16),
     maxRoomCommands: integer("MAX_ROOM_COMMANDS", 10000),
+    maxMatching: integer("MAX_MATCHING", 1000),
+    matchingPerIp: integer("MAX_MATCHING_PER_IP", 4),
   },
   backupRetention: integer("AUTO_BACKUPS_KEEP", 7),
 });

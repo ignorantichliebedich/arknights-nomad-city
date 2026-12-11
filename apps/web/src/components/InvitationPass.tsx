@@ -1,5 +1,29 @@
+import { assetUrl } from "../resource-media.ts";
 import { useRef, useState } from "react";
 import type { RoomView } from "../network.ts";
+import { capacity } from "../../../../packages/shared/lobby.ts";
+import {
+  BOT_DIFFICULTIES,
+  DIFFICULTY_INFO,
+  PERSONA_INFO,
+  botStyleLabel,
+  personasFor,
+  type BotProfile,
+} from "../../../../packages/rules/src/bot-personas.ts";
+
+/** The company persona is only offered when the game has enterprises. */
+const personaChoices = (expansion: boolean) => [
+  {
+    id: "random" as const,
+    name: "随机",
+    motto: "风格保密，换路线或终局时揭晓",
+  },
+  ...personasFor(expansion).map((id) => ({ id, ...PERSONA_INFO[id] })),
+];
+const DIFFICULTY_CHOICES = [
+  ...BOT_DIFFICULTIES.map((id) => ({ id, ...DIFFICULTY_INFO[id] })),
+  { id: "random", name: "随机", motto: "终局时揭晓" },
+] as const;
 
 export function InvitationPass({
   room,
@@ -9,10 +33,19 @@ export function InvitationPass({
 }: {
   room: RoomView;
   disabled: boolean;
-  onAddBot: () => void;
+  onAddBot: (profile: BotProfile) => void;
   onRemoveBot: (id: string) => void;
 }) {
   const [mode, setMode] = useState<"friends" | "bots">("friends");
+  const [profile, setProfile] = useState<BotProfile>({
+    persona: "random",
+    difficulty: "normal",
+  });
+  const choices = personaChoices(!!room.expansion);
+  const persona = choices.find((p) => p.id === profile.persona) ?? choices[0];
+  const difficulty = DIFFICULTY_CHOICES.find(
+    (d) => d.id === profile.difficulty,
+  )!;
   const canArrange = room.me === room.hostId && !room.game;
   const arranging = mode === "bots" && canArrange;
   const bots = room.seats.filter((s) => s.bot);
@@ -36,12 +69,16 @@ export function InvitationPass({
         <span>{arranging ? "人机同行档案" : "好友通行凭证"}</span>
       </div>
       <div className="invitation-pass-code">
-        <img src="/assets/city-model-0.svg" alt="" />
+        <img src={assetUrl("/assets/city-model-0.svg")} alt="" />
         <div>
           <small>拓荒区编号</small>
           <strong>{room.id}</strong>
           <span>
-            {room.expansion ? "铸基者 + 企业扩展" : "铸基者 · 基础版"}
+            {room.oripathy
+              ? `感染者 · ${room.expert ? "企业家抉择" : "常规玩法"}`
+              : room.expansion
+                ? "铸基者 + 企业扩展"
+                : "铸基者 · 基础版"}
           </span>
         </div>
       </div>
@@ -49,15 +86,18 @@ export function InvitationPass({
         <span>
           {room.game
             ? "已启程 · 原玩家可返回"
-            : room.seats.length === 4
-              ? "四席已满"
-              : `已入座 ${room.seats.length} / 4 · 余 ${4 - room.seats.length} 席`}
+            : room.seats.length === capacity(room)
+              ? "本桌已满"
+              : `已入座 ${room.seats.length} / ${capacity(room)} · 余 ${capacity(room) - room.seats.length} 席`}
         </span>
         <div aria-hidden="true">
-          {[0, 1, 2, 3].map((i) => (
+          {Array.from({ length: capacity(room) }, (_, i) => (
             <span key={i} className={room.seats[i] ? "occupied" : ""}>
               {room.seats[i] ? (
-                <img src={`/assets/avatar-${i}.webp?v=founders`} alt="" />
+                <img
+                  src={assetUrl(`/assets/avatar-${i}.webp?v=founders`)}
+                  alt=""
+                />
               ) : (
                 "＋"
               )}
@@ -89,10 +129,15 @@ export function InvitationPass({
               const index = room.seats.findIndex((s) => s.id === bot.id);
               return (
                 <div className="invitation-bot-seat" key={bot.id}>
-                  <img src={`/assets/avatar-${index}.webp?v=founders`} alt="" />
+                  <img
+                    src={assetUrl(`/assets/avatar-${index}.webp?v=founders`)}
+                    alt=""
+                  />
                   <div>
                     <strong>{bot.name}</strong>
-                    <small>第 {index + 1} 席 · 自动准备</small>
+                    <small>
+                      第 {index + 1} 席 · {botStyleLabel(bot.botStyle)}
+                    </small>
                   </div>
                   <button
                     disabled={disabled}
@@ -105,23 +150,59 @@ export function InvitationPass({
               );
             })}
           </div>
+          <fieldset className="invitation-bot-style">
+            <legend>风格</legend>
+            <div role="radiogroup" aria-label="人机风格">
+              {choices.map((p) => (
+                <button
+                  key={p.id}
+                  role="radio"
+                  aria-checked={profile.persona === p.id}
+                  onClick={() => setProfile({ ...profile, persona: p.id })}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+            <small>{persona.motto}</small>
+          </fieldset>
+          <fieldset className="invitation-bot-style">
+            <legend>难度</legend>
+            <div role="radiogroup" aria-label="人机难度">
+              {DIFFICULTY_CHOICES.map((d) => (
+                <button
+                  key={d.id}
+                  role="radio"
+                  aria-checked={profile.difficulty === d.id}
+                  onClick={() => setProfile({ ...profile, difficulty: d.id })}
+                >
+                  {d.name}
+                </button>
+              ))}
+            </div>
+            <small>{difficulty.motto}</small>
+          </fieldset>
           <button
             className="invitation-add-bot"
-            disabled={disabled || room.seats.length >= 4}
-            onClick={onAddBot}
+            disabled={disabled || room.seats.length >= capacity(room)}
+            onClick={() => onAddBot(profile)}
           >
             <img
-              src={`/assets/city-model-${Math.min(room.seats.length, 3)}.svg`}
+              src={assetUrl(
+                `/assets/city-model-${Math.min(room.seats.length, 3)}.svg`,
+              )}
               alt=""
             />
             <span>
               <strong>
-                {room.seats.length >= 4 ? "四席已满" : "＋ 添加人机"}
+                {room.seats.length >= capacity(room)
+                  ? "本桌已满"
+                  : "＋ 添加人机"}
               </strong>
               <small>
-                {room.seats.length >= 4
+                {room.seats.length >= capacity(room)
                   ? "移除一位人机后可重新安排"
-                  : `余 ${4 - room.seats.length} 席 · 自动操作自己的城市`}
+                  : `余 ${capacity(room) - room.seats.length} 席 · 自动操作自己的城市`}
               </small>
             </span>
           </button>

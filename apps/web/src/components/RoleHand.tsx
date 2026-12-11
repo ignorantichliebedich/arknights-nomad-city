@@ -1,3 +1,4 @@
+import { assetUrl } from "../resource-media.ts";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ROLE_BY_ID } from "../../../../packages/rules/src/data.ts";
 import type {
@@ -22,6 +23,7 @@ export function RoleHand({
   onQuickCommit,
   onDetail,
   onAction,
+  multi,
 }: {
   touch?: boolean;
   game: PlayerView;
@@ -34,13 +36,32 @@ export function RoleHand({
   onQuickCommit: (action: LegalAction) => void;
   onDetail: (detail: CardDetail) => void;
   onAction: () => void;
+  multi?: {
+    selected: string[];
+    count: number;
+    toggle: (id: string) => void;
+    clear: () => void;
+    commit: () => void;
+  };
 }) {
   const me = game.players.find((p) => p.id === game.me)!;
+  const selectedFlow = !!me.selected?.startsWith("o-flow-");
+  const roleLink = game.actions.some((a) => a.command.type === "role");
+  const flowLink = game.actions.some((a) =>
+    a.command.mode?.startsWith("flow|"),
+  );
   const quick = useQuickActivate();
   const picking =
-    ["select-role", "trim"].includes(game.decision?.kind ?? "") &&
-    game.decision?.playerId === me.id;
+    ["select-role", "trim", "o:cover-flow"].includes(
+      game.decision?.kind ?? "",
+    ) && game.decision?.playerId === me.id;
   const trim = game.decision?.kind === "trim";
+  // Covering an extra Flow: only the Flow cards can be chosen, so only they
+  // are fanned out.
+  const coverFlow = picking && game.decision?.kind === "o:cover-flow";
+  const cards = coverFlow
+    ? me.hand.filter((id) => id.startsWith("o-flow-"))
+    : me.hand;
   const picked =
     picking && selected?.command.type === "choose"
       ? ROLE_BY_ID[selected.command.optionId!]
@@ -48,6 +69,8 @@ export function RoleHand({
   const previous = useRef(me.selected);
   const [placed, setPlaced] = useState<string | null>(null);
   const hand = useRef<HTMLElement>(null);
+  // The card the mouse points at, judged on the fan at rest (see aimAt).
+  const [aim, setAim] = useState<number | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelFold = () => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
@@ -96,6 +119,40 @@ export function RoleHand({
     }
     previous.current = me.selected;
   }, [me.selected]);
+  /**
+   * Which card a mouse at (x, y) means. While the pointer is on the lifted
+   * card (or its full-effect button) it stays aimed, so the whole raised face
+   * can be clicked. Elsewhere the fan at rest decides: the top card there,
+   * read from each slot's fixed hit box, which also keeps a pointer on a card
+   * edge from bouncing it. Leaving the lifted card toward a card further on
+   * steps to the neighbour first, so a card the lifted one hid is not skipped.
+   */
+  const aimAt = (x: number, y: number): number | null => {
+    if (aim !== null && hand.current) {
+      const lifted = hand.current.querySelectorAll(
+        `.hand-slot[data-index="${aim}"] :is(.hand-lift, .hand-detail)`,
+      );
+      // The card and the button hung under it count as one area, so the thin
+      // gap between them does not hand the aim to the card behind.
+      const rects = [...lifted].map((el) => el.getBoundingClientRect());
+      if (rects.length) {
+        const pad = 6;
+        const left = Math.min(...rects.map((r) => r.left)) - pad,
+          right = Math.max(...rects.map((r) => r.right)) + pad,
+          top = Math.min(...rects.map((r) => r.top)),
+          bottom = Math.max(...rects.map((r) => r.bottom)) + pad;
+        if (x >= left && x <= right && y >= top && y <= bottom) return aim;
+      }
+    }
+    const hits = document
+      .elementsFromPoint(x, y)
+      .filter((el) => el.classList.contains("hand-hitbox"))
+      .map((el) => Number((el as HTMLElement).dataset.index));
+    if (!hits.length) return null;
+    const top = Math.max(...hits);
+    if (aim === null || Math.abs(top - aim) <= 1) return top;
+    return aim + Math.sign(top - aim);
+  };
   const detail = (id: string) => {
     const card = ROLE_BY_ID[id];
     onDetail({
@@ -107,16 +164,17 @@ export function RoleHand({
   return (
     <section
       ref={hand}
-      className={`role-hand fan-hand ${expanded ? "is-expanded" : "is-folded"} ${picking ? "is-picking" : ""}`}
+      className={`role-hand fan-hand ${expanded ? "is-expanded" : "is-folded"} ${picking ? "is-picking" : ""} ${multi ? "is-multiselect" : ""}`}
       aria-label="角色手牌"
       style={
         {
-          "--hand-count": me.hand.length,
-          "--hand-span": `min(var(--fan-max-span), ${Math.max(0, me.hand.length - 1) * 64}px)`,
+          "--hand-count": cards.length,
+          "--hand-span": `min(var(--fan-max-span), ${Math.max(0, cards.length - 1) * 64}px)`,
         } as CSSProperties
       }
       onPointerEnter={cancelFold}
       onPointerLeave={(e) => {
+        setAim(null);
         if (expanded && e.pointerType !== "touch") scheduleFold();
       }}
       onBlur={(e) => {
@@ -129,6 +187,7 @@ export function RoleHand({
       onKeyDown={(e) => {
         cancelFold();
         if (e.key === "Escape") {
+          multi?.clear();
           onSelect(null);
           fold();
         }
@@ -148,14 +207,22 @@ export function RoleHand({
             ? touch
               ? "点击收起 ▾"
               : "移开收起 ▾"
-            : picked
-              ? `${picked.name} · 待确认 ▴`
-              : "展开 ▴"}
+            : multi?.selected.length
+              ? `已选 ${multi.selected.length}/${multi.count} · 待确认 ▴`
+              : picked
+                ? `${picked.name} · 待确认 ▴`
+                : "展开 ▴"}
         </span>
       </button>
       <div
         className="hand-cards"
         id="fan-cards"
+        onPointerMove={(e) => {
+          if (e.pointerType !== "mouse") return;
+          const next = expanded ? aimAt(e.clientX, e.clientY) : null;
+          if (next !== aim) setAim(next);
+        }}
+        onPointerLeave={() => setAim(null)}
         onPointerEnter={(e) => {
           if (e.pointerType !== "touch") {
             cancelFold();
@@ -163,102 +230,120 @@ export function RoleHand({
           }
         }}
       >
-        {me.hand.map((id, i) => {
+        {cards.map((id, i) => {
           const card = ROLE_BY_ID[id];
           const choice = picking
             ? game.actions.find(
                 (a) => a.command.type === "choose" && a.command.optionId === id,
               )
             : undefined;
-          const offset = i - (me.hand.length - 1) / 2;
-          const isPicked = !!choice && selected?.id === choice.id;
+          const offset = i - (cards.length - 1) / 2;
+          const isPicked =
+            !!choice &&
+            (multi ? multi.selected.includes(id) : selected?.id === choice.id);
           return (
             <div
               key={id}
-              className={`hand-slot ${isPicked ? "is-picked" : ""}`}
+              className={`hand-slot ${isPicked ? "is-picked" : ""} ${aim === i ? "is-aimed" : ""}`}
+              data-index={i}
               style={
                 {
-                  "--fan-x": `calc(${offset} * min(64px, var(--fan-max-span) / ${Math.max(1, me.hand.length - 1)}))`,
-                  "--fan-angle": `${offset * Math.min(7, 34 / Math.max(1, me.hand.length - 1))}deg`,
-                  "--fan-y": `${Math.pow(offset, 2) * Math.min(3, 30 / Math.max(1, Math.pow(me.hand.length / 2, 2)))}px`,
+                  "--fan-x": `calc(${offset} * min(64px, var(--fan-max-span) / ${Math.max(1, cards.length - 1)}))`,
+                  "--fan-angle": `${offset * Math.min(7, 34 / Math.max(1, cards.length - 1))}deg`,
+                  "--fan-y": `${Math.pow(offset, 2) * Math.min(3, 30 / Math.max(1, Math.pow(cards.length / 2, 2)))}px`,
                   "--fan-index": i,
                 } as CSSProperties
               }
             >
-              <button
-                className={`hand-card ${choice ? "playable" : ""} ${isPicked ? "picked" : ""}`}
-                aria-label={`${choice ? "选择" : "查看"}角色 ${card.name}`}
-                aria-pressed={isPicked}
-                tabIndex={expanded ? 0 : -1}
-                disabled={disabled && !!choice}
-                onPointerDown={(e) => {
-                  // Keep the release on this card while its hover/focus lift moves it.
-                  if (e.button === 0)
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                }}
-                onPointerEnter={(e) => {
-                  if (e.pointerType !== "touch") void gameAudio.play("select");
-                }}
-                onPointerUp={(e) => {
-                  if (choice && !trim && !disabled)
-                    quick.touch(id, e, () => onQuickCommit(choice));
-                }}
-                onDoubleClick={(e) => {
-                  if (choice && !trim && !disabled)
-                    quick.double(id, e, () => onQuickCommit(choice));
-                }}
-                onClick={(event) => {
-                  if (quick.quiet(id) || event.detail > 1) return;
-                  onExpand(true);
-                  if (choice) onSelect(isPicked ? null : choice);
-                  else detail(id);
-                }}
-                onFocus={(e) => {
-                  cancelFold();
-                  if (e.currentTarget.matches(":focus-visible")) onExpand(true);
-                }}
-                onKeyDown={(e) => {
-                  if (
-                    ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)
-                  ) {
-                    e.preventDefault();
-                    const buttons = e.currentTarget
-                      .closest(".hand-cards")!
-                      .querySelectorAll<HTMLButtonElement>(".hand-card");
-                    const index =
-                      e.key === "Home"
-                        ? 0
-                        : e.key === "End"
-                          ? buttons.length - 1
-                          : (i +
-                              (e.key === "ArrowLeft" ? -1 : 1) +
-                              buttons.length) %
-                            buttons.length;
-                    buttons[index]?.focus();
+              {/* The card at rest: never moves, so aiming stays steady. */}
+              <span className="hand-hitbox" data-index={i} aria-hidden="true" />
+              {/* The slot keeps its place in the fan; only this layer lifts,
+                  so a pointer resting on a card edge does not drop out as
+                  the card rises and bounce it. */}
+              <div className="hand-lift">
+                <button
+                  className={`hand-card ${choice ? "playable" : ""} ${isPicked ? "picked" : ""}`}
+                  aria-label={`${choice ? "选择" : "查看"}角色 ${card.name}`}
+                  aria-pressed={isPicked}
+                  tabIndex={expanded ? 0 : -1}
+                  disabled={
+                    (disabled && !!choice) ||
+                    (!!multi &&
+                      !isPicked &&
+                      multi.selected.length >= multi.count)
                   }
-                }}
-              >
-                <img
-                  src={highResolutionArt(card.image)}
-                  alt={card.name}
-                  draggable={false}
-                />
-                <span>
-                  {card.name}
-                  <small>
-                    {card.operative ? "罗德岛合作" : "角色牌"}
-                    {isPicked ? " · 已选" : ""}
-                  </small>
-                </span>
-              </button>
-              <button
-                className="hand-detail"
-                tabIndex={expanded ? 0 : -1}
-                aria-label={`查看${card.name}的完整效果`}
-                onClick={() => detail(id)}
-              >
-                完整效果 ↗
-              </button>
+                  onPointerDown={(e) => {
+                    // Keep the release on this card while its hover/focus lift moves it.
+                    if (e.button === 0)
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                  }}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType !== "touch")
+                      void gameAudio.play("select");
+                  }}
+                  onPointerUp={(e) => {
+                    if (choice && !trim && !disabled)
+                      quick.touch(id, e, () => onQuickCommit(choice));
+                  }}
+                  onDoubleClick={(e) => {
+                    if (choice && !trim && !disabled)
+                      quick.double(id, e, () => onQuickCommit(choice));
+                  }}
+                  onClick={(event) => {
+                    if (quick.quiet(id) || (!trim && event.detail > 1)) return;
+                    onExpand(true);
+                    if (choice && multi) multi.toggle(id);
+                    else if (choice) onSelect(isPicked ? null : choice);
+                    else detail(id);
+                  }}
+                  onFocus={(e) => {
+                    cancelFold();
+                    if (e.currentTarget.matches(":focus-visible"))
+                      onExpand(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)
+                    ) {
+                      e.preventDefault();
+                      const buttons = e.currentTarget
+                        .closest(".hand-cards")!
+                        .querySelectorAll<HTMLButtonElement>(".hand-card");
+                      const index =
+                        e.key === "Home"
+                          ? 0
+                          : e.key === "End"
+                            ? buttons.length - 1
+                            : (i +
+                                (e.key === "ArrowLeft" ? -1 : 1) +
+                                buttons.length) %
+                              buttons.length;
+                      buttons[index]?.focus();
+                    }
+                  }}
+                >
+                  <img
+                    src={assetUrl(highResolutionArt(card.image))}
+                    alt={card.name}
+                    draggable={false}
+                  />
+                  <span>
+                    {card.name}
+                    <small>
+                      {card.operative ? "罗德岛合作" : "角色牌"}
+                      {isPicked ? " · 已选" : ""}
+                    </small>
+                  </span>
+                </button>
+                <button
+                  className="hand-detail"
+                  tabIndex={expanded ? 0 : -1}
+                  aria-label={`查看${card.name}的完整效果`}
+                  onClick={() => detail(id)}
+                >
+                  完整效果 ↗
+                </button>
+              </div>
             </div>
           );
         })}
@@ -267,18 +352,28 @@ export function RoleHand({
         <div className="fan-confirm" aria-live="polite">
           <div className="action-explanation">
             <strong>
-              {picked
-                ? picked.name
-                : trim
-                  ? "选择要移出的手牌"
-                  : "选一张角色牌"}
+              {multi
+                ? `放回卡盒 · 已选 ${multi.selected.length} / ${multi.count} 张`
+                : picked
+                  ? picked.name
+                  : trim
+                    ? "选择要移出的手牌"
+                    : coverFlow
+                      ? "可额外盖放一张流形"
+                      : "选一张角色牌"}
             </strong>
             <p>
-              {picked
-                ? `策略：${picked.strategy}`
-                : trim
-                  ? game.decision?.title
-                  : "点选预览，再确认盖放。"}
+              {multi
+                ? multi.selected.length
+                  ? multi.selected.map((id) => ROLE_BY_ID[id].name).join("、")
+                  : `点选 ${multi.count} 张角色牌，再一次确认。`
+                : picked
+                  ? `策略：${picked.strategy}`
+                  : trim
+                    ? game.decision?.title
+                    : coverFlow
+                      ? "点选一张流形再确认，或不额外盖放。"
+                      : "点选预览，再确认盖放。"}
             </p>
             {picked && (
               <button
@@ -292,44 +387,116 @@ export function RoleHand({
           <div className="fan-confirm-buttons">
             <button
               className="secondary-button"
-              disabled={!picked || disabled}
-              onClick={() => onSelect(null)}
+              disabled={(multi ? !multi.selected.length : !picked) || disabled}
+              onClick={() => (multi ? multi.clear() : onSelect(null))}
             >
               取消选择
             </button>
             <button
               className="primary-button"
-              disabled={!picked || disabled}
-              onClick={onCommit}
+              disabled={
+                (multi ? multi.selected.length !== multi.count : !picked) ||
+                disabled
+              }
+              onClick={multi ? multi.commit : onCommit}
             >
-              {trim ? "确认移出" : "确认盖放"}
+              {multi
+                ? `确认放回 ${multi.count} 张`
+                : trim
+                  ? "确认移出"
+                  : "确认盖放"}
             </button>
           </div>
+          {coverFlow && (
+            // Inside the box, so the covered role's badge cannot hide it.
+            <button
+              className="secondary-button flow-skip"
+              disabled={disabled}
+              onClick={() => {
+                const skip = game.actions.find(
+                  (a) => a.command.optionId === "skip",
+                );
+                if (skip) onQuickCommit(skip);
+              }}
+            >
+              不额外盖放流形
+            </button>
+          )}
         </div>
       )}
       {!me.hand.length && expanded && (
         <p className="fan-empty">手牌已用尽，下次盖放时收回可用弃牌。</p>
       )}
-      {me.selected && (
+      {(me.selected || !!me.coveredFlows?.length) && (
+        // The covered role and any Flow covered beside it sit together in the
+        // corner, each a card back with its name; a click shows the card.
         <div className="selected-role-summary">
-          <button
-            className="selected-role"
-            onClick={() => detail(me.selected!)}
-            aria-label="查看本回合盖放的角色"
-          >
-            <img
-              src={roleCardBack(me.seat, me.selected)}
-              alt="本回合盖放的角色牌背"
-            />
-            <span>
-              <small>{me.revealed ? "本回合角色" : "已秘密盖放"}</small>
-              <strong>{ROLE_BY_ID[me.selected].name}</strong>
-            </span>
-          </button>
-          {game.actions.some((a) => a.command.type === "role") && (
-            <button className="role-ability-link" onClick={onAction}>
-              安排角色能力 →
+          {me.selected && (
+            // A Flow covered as the round's role looks like the extra Flow
+            // beside it: its face, in the Flow colour.
+            <button
+              className={`selected-role ${selectedFlow ? "covered-flow" : ""}`}
+              onClick={() => detail(me.selected!)}
+              aria-label="查看本回合盖放的角色"
+            >
+              <img
+                src={assetUrl(
+                  selectedFlow
+                    ? ROLE_BY_ID[me.selected].image
+                    : roleCardBack(me.seat, me.selected),
+                )}
+                alt={selectedFlow ? "" : "本回合盖放的角色牌背"}
+              />
+              <span>
+                <small>
+                  {selectedFlow
+                    ? `${me.revealed ? "本回合" : "秘密盖放"} · 流形`
+                    : me.revealed
+                      ? "本回合角色"
+                      : "已秘密盖放"}
+                </small>
+                <strong>{ROLE_BY_ID[me.selected].name}</strong>
+              </span>
             </button>
+          )}
+          {me.coveredFlows?.map((id) => (
+            <button
+              key={id}
+              className="selected-role covered-flow"
+              onClick={() => detail(id)}
+              aria-label={`查看额外盖放的流形：${ROLE_BY_ID[id].name}`}
+            >
+              {/* Only you see it, so it shows its face, not the shared back. */}
+              <img src={assetUrl(ROLE_BY_ID[id].image)} alt="" />
+              <span>
+                <small>额外盖放 · 流形</small>
+                <strong>{ROLE_BY_ID[id].name}</strong>
+              </span>
+            </button>
+          ))}
+          {(roleLink || flowLink) && (
+            // Stacked, so a second covered Flow does not push the row into
+            // the hand.
+            <div className="role-ability-links">
+              {roleLink && (
+                <button
+                  className="role-ability-link"
+                  disabled={disabled}
+                  onClick={onAction}
+                >
+                  安排角色能力 →
+                </button>
+              )}
+              {flowLink && (
+                <button
+                  className="role-ability-link"
+                  disabled={disabled}
+                  onClick={onAction}
+                >
+                  安排流形能力 →
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -338,12 +505,12 @@ export function RoleHand({
           <div className="card-placement-inner">
             <img
               className="placement-face"
-              src={highResolutionArt(ROLE_BY_ID[placed].image)}
+              src={assetUrl(highResolutionArt(ROLE_BY_ID[placed].image))}
               alt=""
             />
             <img
               className="placement-back"
-              src={roleCardBack(me.seat, placed)}
+              src={assetUrl(roleCardBack(me.seat, placed))}
               alt=""
             />
           </div>

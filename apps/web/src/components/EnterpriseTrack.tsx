@@ -1,3 +1,11 @@
+import { assetUrl } from "../resource-media.ts";
+import {
+  AWARD_DETAIL,
+  AWARD_TEXT,
+  oripathyArt,
+  oripathyEnterpriseImage,
+  ORIPATHY_ENTERPRISE_TEXT,
+} from "../../../../packages/rules/src/oripathy-data.ts";
 import type { CSSProperties } from "react";
 import {
   ENTERPRISE_IMAGES,
@@ -10,17 +18,21 @@ import type { PlayerView } from "../../../../packages/rules/src/types.ts";
 import { TablePiece } from "./TablePieces.tsx";
 import { EnterpriseRuleText } from "./EnterpriseRuleText.tsx";
 import { enterpriseLevels, type CardDetail } from "./enterprise-content.ts";
+import { EntrepreneurPortrait } from "./EntrepreneurPortrait.tsx";
 
 export function EnterpriseTrack({
   game,
   company,
   viewer,
   lab,
+  onDetail,
 }: {
   game: PlayerView;
   company: string;
   viewer: PlayerView["players"][number];
   lab: number | null;
+  /** Opens a card's face large (the 授勋 cards). */
+  onDetail?: (detail: CardDetail) => void;
 }) {
   const current = viewer.enterprise[company] ?? 0;
   return (
@@ -28,68 +40,150 @@ export function EnterpriseTrack({
       className="enterprise-track"
       aria-label={`${ENTERPRISE_NAMES[company]}等级与能力`}
     >
-      {enterpriseLevels(company, lab).map(({ level, kind, text }) => (
-        <li
-          key={level}
-          data-level={level}
-          data-kind={kind}
-          className={`enterprise-step ${level <= current ? "is-reached" : ""} ${level === current ? "is-current" : ""} ${level === current + 1 ? "is-next" : ""}`}
-        >
-          <span className="enterprise-level-flag" aria-label={`${level} 级`}>
-            <small>LEVEL</small>
-            <b>{level}</b>
-          </span>
-          <div className="enterprise-step-copy">
-            <div className="enterprise-step-label">
-              <strong>
-                {kind === "effect"
-                  ? "企业特效"
-                  : kind === "reward"
-                    ? "升级奖励"
-                    : kind === "lab"
-                      ? "科室奖励"
-                      : level === 0
-                        ? "合作起点"
-                        : "合作等级"}
-              </strong>
-              {level === current + 1 ? (
-                <span className="next-level-label">下一等级</span>
-              ) : level === current ? (
-                <span className="current-level-label">当前等级</span>
-              ) : kind === "effect" && level <= current ? (
-                <span>已解锁</span>
-              ) : null}
-            </div>
-            <p>
-              <EnterpriseRuleText text={text} />
-            </p>
-          </div>
-          <div
-            className="enterprise-level-markers"
-            aria-label={`${level} 级玩家`}
+      {enterpriseLevels(company, lab, !!game.oripathy).map(
+        ({ level, kind, text }) => (
+          <li
+            key={level}
+            data-level={level}
+            data-kind={kind}
+            className={`enterprise-step ${level <= current ? "is-reached" : ""} ${level === current ? "is-current" : ""} ${level === current + 1 ? "is-next" : ""}`}
           >
-            {game.players
-              .filter((p) => (p.enterprise[company] ?? 0) === level)
-              .map((p) => (
-                <span
-                  key={p.id}
-                  role="img"
-                  className={`enterprise-level-token ${p.id === viewer.id ? "is-viewer" : ""}`}
-                  title={`${p.name} · ${level} 级`}
-                  aria-label={`${p.name} · ${level} 级`}
-                  style={
-                    { "--seat-color": PLAYER_COLORS[p.seat] } as CSSProperties
-                  }
-                >
-                  <svg viewBox="-15 -24 30 34" aria-hidden="true">
-                    <TablePiece kind="influence" seat={p.seat} />
-                  </svg>
-                </span>
-              ))}
-          </div>
-        </li>
-      ))}
+            <span className="enterprise-level-flag" aria-label={`${level} 级`}>
+              <b>{level}</b>
+            </span>
+            <div className="enterprise-step-copy">
+              <div className="enterprise-step-label">
+                <strong>
+                  {kind === "effect"
+                    ? "企业特效"
+                    : kind === "reward"
+                      ? "升级奖励"
+                      : kind === "lab"
+                        ? "科室奖励"
+                        : level === 0
+                          ? "合作起点"
+                          : "合作等级"}
+                </strong>
+                {level === current + 1 ? (
+                  <span className="next-level-label">下一等级</span>
+                ) : level === current ? (
+                  <span className="current-level-label">当前等级</span>
+                ) : kind === "effect" && level <= current ? (
+                  <span>已解锁</span>
+                ) : null}
+                {game.oripathy && company === "maylander" && level === 4 && (
+                  <span className="award-pile-left">
+                    剩余授勋 <b>{game.oripathy.awards.length}</b> /{" "}
+                    {Object.keys(AWARD_TEXT).length}
+                  </span>
+                )}
+              </div>
+              <p>
+                <EnterpriseRuleText text={text} />
+              </p>
+              {game.oripathy && company === "maylander" && level === 4 && (
+                <AwardPile game={game} onDetail={onDetail} />
+              )}
+            </div>
+            <div
+              className="enterprise-level-markers"
+              aria-label={`${level} 级玩家`}
+            >
+              {game.players
+                .filter((p) => (p.enterprise[company] ?? 0) === level)
+                .map((p) => (
+                  <span
+                    key={p.id}
+                    role="img"
+                    className={`enterprise-level-token ${p.id === viewer.id ? "is-viewer" : ""}`}
+                    title={`${p.name} · ${level} 级`}
+                    aria-label={`${p.name} · ${level} 级`}
+                    style={
+                      { "--seat-color": PLAYER_COLORS[p.seat] } as CSSProperties
+                    }
+                  >
+                    <svg viewBox="-15 -24 30 34" aria-hidden="true">
+                      <TablePiece kind="influence" seat={p.seat} />
+                    </svg>
+                  </span>
+                ))}
+            </div>
+          </li>
+        ),
+      )}
     </ol>
+  );
+}
+
+/**
+ * The four 授勋 cards beside the 4 级 text: the ones left, and the taken ones
+ * greyed with their taker's seat mark; pointing at one shows its face and
+ * where it went. Older saves did not record takers; there a card still held
+ * shows its holder.
+ */
+function AwardPile({
+  game,
+  onDetail,
+}: {
+  game: PlayerView;
+  onDetail?: (detail: CardDetail) => void;
+}) {
+  const left = game.oripathy!.awards;
+  const taker = (award: string) => {
+    const id =
+      game.oripathy!.awardsTaken?.[award] ??
+      game.players.find((p) => p.oripathy?.awards.includes(award))?.id;
+    return game.players.find((p) => p.id === id);
+  };
+  return (
+    <ul className="award-pile" aria-label="梅兰德授勋牌">
+      {Object.entries(AWARD_TEXT).map(([award, text]) => {
+        const taken = !left.includes(award);
+        const p = taken ? taker(award) : undefined;
+        const status = !taken
+          ? "仍可选择"
+          : p
+            ? `已被 ${PLAYER_SYMBOLS[p.seat]} ${p.name} 取走`
+            : "已被取走";
+        return (
+          <li
+            key={award}
+            data-award={award}
+            className={taken ? "is-taken" : undefined}
+            style={
+              p
+                ? ({ "--seat-color": PLAYER_COLORS[p.seat] } as CSSProperties)
+                : undefined
+            }
+          >
+            <button
+              type="button"
+              aria-label={`${text}：${status}。查看大图`}
+              onClick={() =>
+                onDetail?.({
+                  title: `梅兰德授勋 · ${text}`,
+                  image: oripathyArt(award),
+                  text: `${AWARD_DETAIL[award]}\n${status}`,
+                })
+              }
+            >
+              <img src={assetUrl(oripathyArt(award))} alt="" />
+              {p && (
+                <i className="award-taker" aria-hidden="true">
+                  {PLAYER_SYMBOLS[p.seat]}
+                </i>
+              )}
+            </button>
+            <span className="award-tip" aria-hidden="true">
+              <img src={assetUrl(oripathyArt(award))} alt="" />
+              <b>{text}</b>
+              <span>{AWARD_DETAIL[award]}</span>
+              <small>{status}</small>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -108,11 +202,7 @@ export function EnterpriseComparison({
           <th scope="col">合作企业</th>
           {game.players.map((p) => (
             <th key={p.id} scope="col">
-              <img
-                className="comparison-avatar"
-                src={`/assets/avatar-${p.seat}.webp?v=founders`}
-                alt=""
-              />
+              <EntrepreneurPortrait player={p} className="comparison-avatar" />
               <span
                 className="marker"
                 style={{ color: PLAYER_COLORS[p.seat] }}
@@ -135,8 +225,14 @@ export function EnterpriseComparison({
                 onClick={() =>
                   onDetail({
                     title: ENTERPRISE_NAMES[company],
-                    image: ENTERPRISE_IMAGES[company],
-                    text: ENTERPRISE_TEXT[company],
+                    image: game.oripathy
+                      ? (oripathyEnterpriseImage(company) ??
+                        ENTERPRISE_IMAGES[company])
+                      : ENTERPRISE_IMAGES[company],
+                    text: game.oripathy
+                      ? (ORIPATHY_ENTERPRISE_TEXT[company] ??
+                        ENTERPRISE_TEXT[company])
+                      : ENTERPRISE_TEXT[company],
                   })
                 }
               >

@@ -21,7 +21,12 @@ export type Decision = {
   private?: boolean;
   kind: string;
   /** Public geometry of the acting player's unconfirmed collection plan. */
-  map?: { roads: string[]; selected: string[]; free: boolean };
+  map?: {
+    roads: string[];
+    selected: string[];
+    free: boolean;
+    tollExemptNodes?: string[];
+  };
 };
 /** Private, persisted choices. Only readiness and the viewer's decision are sent. */
 export type ParallelPhase = {
@@ -59,6 +64,7 @@ export type Facility = {
   copies: number;
   expansion?: boolean;
   index: number;
+  oripathy?: boolean;
 };
 export type Role = {
   id: string;
@@ -68,6 +74,7 @@ export type Role = {
   tactic: string;
   expansion?: boolean;
   operative?: boolean;
+  oripathy?: boolean;
 };
 export type NodeDef = {
   id: string;
@@ -92,17 +99,26 @@ export type Site = {
   slots: (string | null)[];
   publicRoad?: boolean;
 };
-export type Built = { cardId: string; used: boolean };
+export type Built = { cardId: string; used: boolean; layers?: Built[] };
 export type PatternClaim = {
   patternId: string;
   cooldown: number;
   uses: number;
+  /**
+   * The city cells whose facilities formed it, as keys of built ("7");
+   * absent in older saves.
+   */
+  cells?: (string | number)[];
 };
 export type Persistent = {
   roleId: string;
   markers: number;
   stash: string[];
   once?: boolean;
+  owners?: string[];
+  node?: string;
+  cell?: string;
+  mortgageCardId?: string;
 };
 export type Player = {
   id: string;
@@ -124,6 +140,26 @@ export type Player = {
   privateRemoved: string[];
   tokenLimit: number;
   roleUsedThisTurn: boolean;
+  /**
+   * The role cards used this round, in order, and how: "strategy", "tactic",
+   * "strategy-tactic" or "tactic-strategy". Public once used; cleared each round.
+   */
+  played?: { role: string; mode: string }[];
+  coveredFlows?: string[];
+  oripathy?: {
+    entrepreneur: string | null;
+    dilemmas: {
+      round: number;
+      side: "A" | "B";
+      used: boolean;
+      marker: boolean;
+    }[];
+    markers: number;
+    gangSlots: string[];
+    awards: string[];
+    blueprint: string[];
+    turnBlocked?: boolean;
+  };
 };
 export type GameEvent = {
   seq: number;
@@ -131,10 +167,26 @@ export type GameEvent = {
   actor: string | null;
   text: string;
   visibility?: string[];
+  /** The phase the entry was written in; absent in older saves. */
+  phase?: GameState["phase"];
+  /** In the action phase, which of the round's two turns: 1 or 2. */
+  lap?: number;
+  /**
+   * Balances of the players whose resources changed since the last public
+   * entry, as they stand after it. Resource counters are public information.
+   */
+  wallets?: Record<string, Wallet>;
+  /**
+   * For a choice, where the chosen option starts in the text: the part
+   * before it is the question. Absent when the option says it all, and in
+   * older saves.
+   */
+  answer?: number;
 };
 export type ScoreLine = {
   playerId: string;
   ongoing: number;
+  expert?: Record<string, number>;
   regions: Record<string, number>;
   resources: Reward;
   total: number;
@@ -142,6 +194,27 @@ export type ScoreLine = {
 export type GameState = {
   rulesVersion: string;
   expansion: boolean;
+  oripathy?: {
+    expert: boolean;
+    entrepreneurs: string[];
+    security: string[];
+    contracts: string[];
+    awards: string[];
+    /** Who took each 授勋 card, by card; absent in older saves. */
+    awardsTaken?: Record<string, string>;
+    flows: string[];
+    lock: { owner: string; turn: number; region: string } | null;
+    gavial: { owner: string; node: string } | null;
+    /**
+     * Trial rulings awaiting the co-authors' decision (see pendingRulings in
+     * engine.ts): 阿米娅's 合作协议 used when its owner chooses, 缪尔赛思
+     * discarded once its flows are spent, 百炼嘉维尔's move limited to one
+     * road. Absent or false keeps the earlier readings.
+     */
+    pendingRulings?: boolean;
+    turn: number;
+    marketUnder: Record<string, string[]>;
+  };
   revision: number;
   phase: "setup" | "select" | "actions" | "harvest" | "cleanup" | "finished";
   round: number;
@@ -150,9 +223,16 @@ export type GameState = {
   active: number;
   mainDone: boolean;
   mainRemaining: number;
+  /** Non-special credits within mainRemaining; absent in older saves. */
+  ordinaryMainRemaining?: number;
   extraOnly: boolean;
   roleBlocked: boolean;
   roleDualThisTurn: boolean;
+  /**
+   * The action now resolving and who took it (「W · 策略」, 「城市移动」), so a
+   * player whose influence it removes is told why. Absent in older saves.
+   */
+  cause?: { actor: string; text: string } | null;
   players: Player[];
   board: BoardDef;
   sites: Record<string, Site>;
@@ -173,13 +253,24 @@ export type GameState = {
   /** Absent in older saves. Independent choices share one completion barrier. */
   parallel?: ParallelPhase | null;
   log: GameEvent[];
+  /** Each player's balance at the last public log entry that recorded it. */
+  logWallets?: Record<string, Wallet>;
   firstOverride: number | null;
   finalScores: ScoreLine[];
   winners: string[];
 };
 export type Command = {
-  type: "choose" | "main" | "role" | "declare" | "special" | "end";
+  type:
+    | "choose"
+    | "choose-many"
+    | "main"
+    | "role"
+    | "declare"
+    | "special"
+    | "ability"
+    | "end";
   optionId?: string;
+  optionIds?: string[];
   action?: string;
   mode?: string;
   patternId?: string;
@@ -190,13 +281,65 @@ export type LegalAction = {
   group: string;
   command: Command;
   target?: string;
+  /** A note on the action, read out with it. */
   hint?: string;
+  /**
+   * Where the action's right comes from, when that matters (strategy and
+   * tactic in a row): each source, and whether using the action spends it.
+   */
+  sources?: ActionSource[];
+};
+export type ActionSource = {
+  name: string;
+  /** Short, 「用后弃置」 or 「不消耗」. */
+  note: string;
+  spent: boolean;
 };
 export type InfluencePlacement = {
   target: string;
   optionId: string;
   label: string;
 };
+export type BatchChoice = {
+  count: number;
+  label: string;
+  limits: Record<string, number>;
+};
+/** Who holds how much influence in one region, as end-game scoring counts it. */
+export type RegionStanding = {
+  region: string;
+  sites: string[];
+  players: {
+    playerId: string;
+    /** Influence on the region's sites and roads. */
+    influence: number;
+    /** 2 for a city parked in the region (more with some entrepreneurs). */
+    city: number;
+    /** Security contracts and gang bonuses. */
+    other: number;
+    total: number;
+    /**
+     * Where the count comes from, for the table's hover text: the sites
+     * holding this player's influence (a site twice for two pieces), which of
+     * those are gang pieces, where the city is parked, and each bonus by name.
+     * Absent from callers that predate it.
+     */
+    detail?: {
+      sites: string[];
+      gang: string[];
+      city: string | null;
+      bonuses: { name: string; value: number }[];
+    };
+  }[];
+  /** Everyone tied for the most, when that is above zero. */
+  leaders: string[];
+  /** Who scores the region now: the sole leader, or a tie-breaker. */
+  winner: string | null;
+  /** What the winner would score at the end, as things stand. */
+  points: number;
+};
+/** The back of a face-down role card: which of the three decks it came from. */
+export type CardBack = "role" | "rhodes" | "flow";
 export type PlayerView = Omit<
   GameState,
   | "queue"
@@ -223,15 +366,20 @@ export type PlayerView = Omit<
     handCount: number;
     selected: string | null;
     availableMarkers: number;
+    /** Backs of this player's face-down role cards; backs are public. */
+    coveredBacks: CardBack[];
   })[];
   decision:
     | (Omit<Decision, "options"> & {
+        batch?: BatchChoice;
         options: (Omit<Option, "steps"> & { preview?: ChoicePreview })[];
       })
     | null;
   me: string;
   actions: LegalAction[];
   deckCounts: { facility: number; operatives: number };
+  /** Influence by region and who would score it, from public pieces. */
+  regionStandings?: RegionStanding[];
   /** Reachable destinations for a drag preview before starting the city action. */
   cityDestinations?: {
     target: string;
@@ -239,6 +387,19 @@ export type PlayerView = Omit<
     optionId: string;
     label: string;
   }[];
+  /**
+   * 复合动力系统 open as this seat's special action and affordable: the 源岩
+   * counts it can pay with (the rest in 异铁) and where the free move can go.
+   */
+  compositeMove?: {
+    payments: number[];
+    destinations: {
+      target: string;
+      road: string;
+      optionId: string;
+      label: string;
+    }[];
+  };
   /** Legal influence transfers for this seat's current action, without effects. */
   influenceMoves?: { from: string; owner: string; destinations: string[] }[];
   /** Legal slots before choosing deployment as this seat's main action. */

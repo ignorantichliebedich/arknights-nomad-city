@@ -24,6 +24,21 @@ test("主要行动直接点图预览部署，改选取消不消耗，双击确�
   const initial = read(id);
   const game = initial.game!;
   const me = game.players[0].id;
+  const stock = projectView(game, me).players[0].availableMarkers;
+  const cubes = page.locator(".game-sidebar .marker-box svg > use");
+  await expect(cubes).toHaveCount(stock);
+  await page.evaluate(() => {
+    document.addEventListener("animationstart", (e) => {
+      if (
+        e.animationName === "take-marker" ||
+        e.animationName === "marker-seat"
+      )
+        document.documentElement.setAttribute(
+          "data-tested-" + e.animationName,
+          "true",
+        );
+    });
+  });
   const choices = projectView(game, me).influencePlacements!;
   const first = choices[0];
   const second = choices.find(
@@ -49,14 +64,13 @@ test("主要行动直接点图预览部署，改选取消不消耗，双击确�
   await expect(page.locator("dialog[open]")).toHaveCount(0);
   await expect(page.locator(".piece-influence.ghost-piece")).toBeVisible();
   await point(page, second.target);
-  const slots = choices.filter((p) => p.target === second.target);
-  const selected = slots.at(-1)!;
-  await page
-    .getByRole("button", {
-      name: `空位 ${Number(selected.optionId.split(":").at(-1)) + 1}`,
-      exact: true,
-    })
-    .click();
+  // Free slots on one site are interchangeable: the site takes its first.
+  const selected = choices.find((p) => p.target === second.target)!;
+  await expect(page.locator(".placement-panel")).toContainText(second.target);
+  await expect(page.getByRole("group", { name: "选择空位" })).toHaveCount(0);
+  await expect(
+    page.locator(`[data-placement-slot^="${second.target}:"]`),
+  ).toHaveCount(1);
   expect(read(id).game).toEqual(game);
   await page.getByRole("button", { name: "取消放置", exact: true }).click();
   await expect(page.locator(".placement-panel")).toHaveCount(0);
@@ -68,12 +82,7 @@ test("主要行动直接点图预览部署，改选取消不消耗，双击确�
   await expect(page.locator(".placement-panel")).toHaveCount(0);
   expect(read(id).game).toEqual(game);
   await point(page, second.target);
-  await page
-    .getByRole("button", {
-      name: `空位 ${Number(selected.optionId.split(":").at(-1)) + 1}`,
-      exact: true,
-    })
-    .click();
+  await expect(page.locator(".placement-panel")).toContainText(second.target);
   await page.screenshot({
     path: `test-results/${info.project.name}-direct-deployment.png`,
     animations: "disabled",
@@ -88,6 +97,15 @@ test("主要行动直接点图预览部署，改选取消不消耗，双击确�
     String(initial.revision + 2),
   );
   const done = read(id).game!;
+  await expect(cubes).toHaveCount(stock - 1);
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-tested-take-marker",
+    "true",
+  );
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-tested-marker-seat",
+    "true",
+  );
   const [site, index] = selected.optionId.split(":");
   expect(done.sites[site].slots[Number(index)]).toBe(me);
   expect(done.mainRemaining).toBe(game.mainRemaining - 1);

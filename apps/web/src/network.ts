@@ -1,11 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import type { PlayerView } from "../../../packages/rules/src/types.ts";
+import type { PlayerCount } from "../../../packages/shared/lobby.ts";
+import type {
+  BotPersona,
+  BotProfile,
+} from "../../../packages/rules/src/bot-personas.ts";
+import {
+  STATE_SYNC_VERSION,
+  StateReceiver,
+} from "../../../packages/shared/state-sync.ts";
 export type RoomView = {
   id: string;
   hostId: string;
   revision: number;
   expansion: boolean;
+  oripathy?: boolean;
+  expert?: boolean;
+  pendingRulings?: boolean;
+  isPublic?: boolean;
+  targetPlayers?: PlayerCount;
   phase: string;
+  /** Current round of a game in progress; null in the lobby. */
+  round?: number | null;
   me: string | null;
   rulesVersion: string;
   seats: {
@@ -14,8 +30,38 @@ export type RoomView = {
     ready: boolean;
     connected: boolean;
     bot?: true;
+    botProfile?: BotProfile;
+    /** Persona other players may see; "random" while a random persona is hidden. */
+    botStyle?: { persona: BotPersona | "random"; difficulty: string };
   }[];
   game: PlayerView | null;
+  /** Set when the host ended the game before it finished. */
+  ended?: { at: string; by: string } | null;
+  /** Ending the game or loading a save, waiting for the other players. */
+  vote?: TableVote | null;
+  /** Why the host's last request did not go through. */
+  voteResult?: { id: string; text: string } | null;
+  /** The room's save slots, newest first; only sent to players in it. */
+  saves?: SaveSummary[];
+};
+export type TableVote = {
+  id: string;
+  kind: "end" | "load";
+  saveId?: string;
+  label: string;
+  by: string;
+  voters: string[];
+  approved: string[];
+  expires: number;
+};
+export type SaveSummary = {
+  id: string;
+  round: number;
+  phase: string;
+  createdAt: string;
+  by: string;
+  bySeat: string;
+  scores: { name: string; score: number }[];
 };
 export function readCredential(room: string) {
   try {
@@ -27,6 +73,39 @@ export function readCredential(room: string) {
 export function saveCredential(room: string, token: string) {
   localStorage.setItem(`nomad:seat:${room}`, token);
 }
+/** Rooms this browser holds a seat in, newest credential last. */
+export function savedRooms() {
+  const rooms: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i) ?? "";
+      const id = /^nomad:seat:([A-Z0-9]{6})$/.exec(key)?.[1];
+      if (id) rooms.push(id);
+    }
+  } catch {
+    /* Storage blocked: nothing to list. */
+  }
+  return rooms;
+}
+/** Someone asking to take over an offline seat of this game (see SeatClaim). */
+export type SeatClaimRequest = {
+  requestId: string;
+  seatId: string;
+  seatName: string;
+  claimant: string;
+  expiresAt: number;
+};
+/**
+ * A finished game shown as it stood at one journal entry (see history.ts on
+ * the server): the view while it loads is the last one shown, and a moment
+ * that cannot be rebuilt says why instead of showing the present table.
+ */
+export type Review = {
+  seq: number;
+  loading: boolean;
+  view: PlayerView | null;
+  missing: string | null;
+};
 export function useRoom(roomId: string, token: string) {
   const [room, setRoom] = useState<RoomView | null>(null);
   const [status, setStatus] = useState<
@@ -34,9 +113,12 @@ export function useRoom(roomId: string, token: string) {
   >("connecting");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [claims, setClaims] = useState<SeatClaimRequest[]>([]);
+  const [review, setReview] = useState<Review | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const roomRef = useRef<RoomView | null>(null);
   const pending = useRef<Record<string, unknown> | null>(null);
+  const receiptRevision = useRef<number | null>(null);
   const awaitReceipt = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!roomId || !token) return;
@@ -45,10 +127,13 @@ export function useRoom(roomId: string, token: string) {
     let deadline: ReturnType<typeof setTimeout>;
     let attempts = 0;
     setRoom(null);
+    setClaims([]);
+    setReview(null);
     setStatus("connecting");
     setError("");
     roomRef.current = null;
     pending.current = null;
+    receiptRevision.current = null;
     try {
       pending.current = JSON.parse(
         localStorage.getItem(`nomad:pending:${roomId}`) ?? "null",
@@ -58,6 +143,14 @@ export function useRoom(roomId: string, token: string) {
     }
     setBusy(!!pending.current);
     const isCurrent = (ws: WebSocket) => !disposed && socket.current === ws;
+    const finishPending = () => {
+      pending.current = null;
+      receiptRevision.current = null;
+      clearTimeout(deadline);
+      attempts = 0;
+      localStorage.removeItem(`nomad:pending:${roomId}`);
+      setBusy(false);
+    };
     const recover = (ws: WebSocket) => {
       if (!isCurrent(ws)) return;
       clearTimeout(deadline);
@@ -86,16 +179,46 @@ export function useRoom(roomId: string, token: string) {
       awaitReceipt.current = armDeadline;
       armDeadline();
       let initialState = true;
+      const states = new StateReceiver<RoomView>();
       ws.onopen = () => {
         if (isCurrent(ws))
-          ws.send(JSON.stringify({ type: "hello", roomId, token }));
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              roomId,
+              token,
+              stateSync: STATE_SYNC_VERSION,
+            }),
+          );
       };
       ws.onmessage = (event) => {
         if (!isCurrent(ws)) return;
-        const message = JSON.parse(event.data);
-        if (message.type === "state") {
-          setRoom(message.room);
-          roomRef.current = message.room;
+        let message;
+        let nextRoom: RoomView | null;
+        try {
+          message = JSON.parse(event.data);
+          if (!message || typeof message.type !== "string")
+            throw new Error("Invalid message");
+          nextRoom = states.receive(message);
+          if (nextRoom && nextRoom.id !== roomId)
+            throw new Error("Unexpected room");
+        } catch {
+          setError(
+            "同步数据需要重新核对，正在恢复连接；已提交的操作会自动核对。",
+          );
+          recover(ws);
+          return;
+        }
+        if (nextRoom) {
+          setRoom(nextRoom);
+          roomRef.current = nextRoom;
+          // A small ACK can arrive before its state on a congested connection.
+          // Keep the command pending until the UI actually has that revision.
+          if (
+            receiptRevision.current !== null &&
+            nextRoom.revision >= receiptRevision.current
+          )
+            finishPending();
           setStatus("online");
           if (initialState) {
             initialState = false;
@@ -109,16 +232,45 @@ export function useRoom(roomId: string, token: string) {
             }
           }
         }
+        if (
+          message.type === "seat-claim" &&
+          typeof message.requestId === "string"
+        )
+          setClaims((current) => [
+            ...current.filter((c) => c.requestId !== message.requestId),
+            message as SeatClaimRequest,
+          ]);
+        if (message.type === "review" && Number.isSafeInteger(message.seq))
+          setReview((current) =>
+            current?.seq === message.seq
+              ? {
+                  seq: message.seq,
+                  loading: false,
+                  view: message.view ?? null,
+                  missing: message.view
+                    ? null
+                    : String(message.missing ?? "这条记录时的棋桌无法重建"),
+                }
+              : current,
+          );
+        if (message.type === "seat-claim-closed")
+          setClaims((current) =>
+            current.filter((c) => c.requestId !== message.requestId),
+          );
         if (message.type === "ack" || message.type === "error") {
           if (
             message.requestId &&
             message.requestId === pending.current?.requestId
           ) {
-            pending.current = null;
-            clearTimeout(deadline);
-            attempts = 0;
-            localStorage.removeItem(`nomad:pending:${roomId}`);
-            setBusy(false);
+            if (message.type === "error") finishPending();
+            else {
+              receiptRevision.current = message.revision;
+              if (
+                roomRef.current &&
+                roomRef.current.revision >= message.revision
+              )
+                finishPending();
+            }
           }
           if (message.type === "error") setError(message.message);
           else setError("");
@@ -179,5 +331,36 @@ export function useRoom(roomId: string, token: string) {
     socket.current.send(JSON.stringify(message));
     awaitReceipt.current?.();
   }
-  return { room, status, error, busy, send, clearError: () => setError("") };
+  /** Answers a seat claim; it does not wait in the command queue. */
+  function decideClaim(requestId: string, approve: boolean) {
+    if (socket.current?.readyState !== WebSocket.OPEN) return;
+    socket.current.send(
+      JSON.stringify({ type: "seat-claim-decision", requestId, approve }),
+    );
+    setClaims((current) => current.filter((c) => c.requestId !== requestId));
+  }
+  /** Asks for the finished game at journal entry `seq`; read only. */
+  function requestReview(seq: number) {
+    if (socket.current?.readyState !== WebSocket.OPEN) return;
+    setReview((current) => ({
+      seq,
+      loading: true,
+      view: current?.view ?? null,
+      missing: null,
+    }));
+    socket.current.send(JSON.stringify({ type: "review", seq }));
+  }
+  return {
+    room,
+    status,
+    error,
+    busy,
+    send,
+    claims,
+    decideClaim,
+    review,
+    requestReview,
+    closeReview: () => setReview(null),
+    clearError: () => setError(""),
+  };
 }

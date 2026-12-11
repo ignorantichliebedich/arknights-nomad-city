@@ -1,14 +1,21 @@
-import { useState } from "react";
+import { assetUrl } from "../resource-media.ts";
+import {
+  oripathyEnterpriseImage,
+  ORIPATHY_ENTERPRISE_TEXT,
+} from "../../../../packages/rules/src/oripathy-data.ts";
+import { useState, type CSSProperties } from "react";
 import {
   ENTERPRISE_IMAGES,
   ENTERPRISE_NAMES,
   ENTERPRISE_TEXT,
+  PLAYER_COLORS,
 } from "../../../../packages/rules/src/data.ts";
 import { RHINE_DEPARTMENTS } from "../../../../packages/rules/src/original-labs.ts";
 import type { PlayerView } from "../../../../packages/rules/src/types.ts";
 import { highResolutionArt } from "../art.ts";
 import { departmentDetail, type CardDetail } from "./enterprise-content.ts";
 import { EnterpriseTrack } from "./EnterpriseTrack.tsx";
+import { RhineLabBoard } from "./RhineLabBoard.tsx";
 
 export function EnterpriseBoard({
   game,
@@ -26,9 +33,9 @@ export function EnterpriseBoard({
   const active =
     game.activeLab == null ? null : RHINE_DEPARTMENTS[game.activeLab];
   const preview = lab == null ? null : RHINE_DEPARTMENTS[lab];
-  const previewDetail = lab == null ? null : departmentDetail(lab);
+  const previewDetail = lab == null ? null : departmentDetail(lab, game);
   const currentDetail =
-    game.activeLab == null ? null : departmentDetail(game.activeLab);
+    game.activeLab == null ? null : departmentDetail(game.activeLab, game);
   return (
     <div className="enterprise-desk">
       <figure className="enterprise-original-board">
@@ -37,24 +44,45 @@ export function EnterpriseBoard({
           onClick={() =>
             onDetail({
               title: ENTERPRISE_NAMES[company],
-              image: ENTERPRISE_IMAGES[company],
+              image: game.oripathy
+                ? (oripathyEnterpriseImage(company) ??
+                  ENTERPRISE_IMAGES[company])
+                : ENTERPRISE_IMAGES[company],
               text: [
-                ENTERPRISE_TEXT[company],
+                game.oripathy
+                  ? (ORIPATHY_ENTERPRISE_TEXT[company] ??
+                    ENTERPRISE_TEXT[company])
+                  : ENTERPRISE_TEXT[company],
                 company === "rhine" ? currentDetail?.text : "",
               ]
                 .filter(Boolean)
                 .join("\n"),
+              ...(company === "rhine" && lab != null ? { rhineLab: lab } : {}),
             })
           }
         >
-          <img
-            src={highResolutionArt(ENTERPRISE_IMAGES[company])}
-            alt={`${ENTERPRISE_NAMES[company]}原版企业板`}
-            draggable={false}
-          />
+          {company === "rhine" && lab != null ? (
+            <RhineLabBoard lab={lab} />
+          ) : (
+            <img
+              src={assetUrl(
+                highResolutionArt(
+                  game.oripathy
+                    ? (oripathyEnterpriseImage(company) ??
+                        ENTERPRISE_IMAGES[company])
+                    : ENTERPRISE_IMAGES[company],
+                ),
+              )}
+              alt={`${ENTERPRISE_NAMES[company]}原版企业板`}
+              draggable={false}
+            />
+          )}
         </button>
         <figcaption>
-          原版企业板<span>点击放大 ↗</span>
+          {company === "rhine" && preview
+            ? `企业板 + ${preview.name}科室板`
+            : "原版企业板"}
+          <span>点击放大 ↗</span>
         </figcaption>
       </figure>
       <div className="enterprise-capabilities">
@@ -99,11 +127,15 @@ export function EnterpriseBoard({
             </div>
           </section>
         )}
+        {company === "stonehoove" && game.oripathy && (
+          <SecuritySupply game={game} />
+        )}
         <EnterpriseTrack
           game={game}
           company={company}
           viewer={viewer}
           lab={lab ?? null}
+          onDetail={onDetail}
         />
         <p className="enterprise-reading-note">
           <span>◆</span>{" "}
@@ -111,5 +143,58 @@ export function EnterpriseBoard({
         </p>
       </div>
     </div>
+  );
+}
+
+/** Eight security markers and two lifetime contracts in the whole supply. */
+const SECURITY_SUPPLY = 8;
+const CONTRACT_SUPPLY = 2;
+
+/**
+ * What 岩蹄安保 still has to give: security markers left to place (a placing
+ * effect does nothing once they are all on the map) and lifetime contracts
+ * left for the level 5 reward, so a player can tell before choosing.
+ */
+function SecuritySupply({ game }: { game: PlayerView }) {
+  const onMap = game.oripathy?.security.length ?? 0;
+  const left = Math.max(0, SECURITY_SUPPLY - onMap);
+  const holders = (game.oripathy?.contracts ?? []).map((id) =>
+    game.players.find((p) => p.id === id),
+  );
+  const contractsLeft = Math.max(0, CONTRACT_SUPPLY - holders.length);
+  return (
+    <section className="security-supply" aria-label="岩蹄安保供应">
+      <p>
+        <span>安保影响力</span>
+        <strong>{left}</strong>
+        <small>
+          / {SECURITY_SUPPLY} 供应剩余 · 场上 {onMap}
+          {left === 0 && " · 已用完，放置安保的效果不再生效"}
+        </small>
+      </p>
+      <p>
+        <span>终身安保合约</span>
+        <strong>{contractsLeft}</strong>
+        <small>
+          / {CONTRACT_SUPPLY} 剩余
+          {holders.length > 0 && " · 持有："}
+          {holders.map((p, i) => (
+            <span key={p?.id ?? i}>
+              {i > 0 && "、"}
+              <b
+                className="named-player"
+                style={
+                  {
+                    "--seat-color": PLAYER_COLORS[p?.seat ?? 0],
+                  } as CSSProperties
+                }
+              >
+                {p?.name ?? "?"}
+              </b>
+            </span>
+          ))}
+        </small>
+      </p>
+    </section>
   );
 }

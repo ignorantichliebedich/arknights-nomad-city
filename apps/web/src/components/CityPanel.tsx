@@ -1,3 +1,4 @@
+import { assetUrl } from "../resource-media.ts";
 import {
   useId,
   useRef,
@@ -18,7 +19,11 @@ import type {
   PlayerView,
 } from "../../../../packages/rules/src/types.ts";
 import { ResourceStock } from "./ResourceStock.tsx";
+import { ScoreDetail } from "./ScoreDetail.tsx";
 import { PresidentBadge } from "./TableMotion.tsx";
+import { lastingStatus } from "../role-status.ts";
+import { EntrepreneurPortrait } from "./EntrepreneurPortrait.tsx";
+import { entrepreneurTitle } from "../entrepreneur.ts";
 
 type CityPlayer = PlayerView["players"][number];
 type ShowDetail = (value: {
@@ -56,10 +61,10 @@ export function CityPanel({
             style={{ "--seat-color": PLAYER_COLORS[p.seat] } as CSSProperties}
             aria-label={`查看${p.name}的城市`}
             aria-pressed={p.id === playerId}
-            title={p.name}
+            title={entrepreneurTitle(p)}
             onClick={() => onPlayerChange(p.id)}
           >
-            <img src={`/assets/avatar-${p.seat}.webp?v=founders`} alt="" />
+            <EntrepreneurPortrait player={p} />
             <span className="city-owner-name">{p.name}</span>
             {p.id === game.me && <small>你</small>}
             <span className="city-owner-symbol" aria-hidden="true">
@@ -71,8 +76,10 @@ export function CityPanel({
       {/* Changing the owner resets inspection and number animations; live updates do not. */}
       <CityContents
         key={player.id}
+        game={game}
         player={player}
         president={game.players[game.first]?.id === player.id}
+        pending={!!game.oripathy?.pendingRulings}
         onDetail={onDetail}
       />
     </div>
@@ -80,19 +87,33 @@ export function CityPanel({
 }
 
 function CityContents({
+  game,
   player: p,
   president,
+  pending = false,
   onDetail,
 }: {
+  game: PlayerView;
   player: CityPlayer;
   president: boolean;
+  /** The game's trial-rulings switch (see pendingRulings in the rules). */
+  pending?: boolean;
   onDetail: ShowDetail;
 }) {
   const [inspected, setInspected] = useState(() =>
     p.built[7] ? 7 : Number(Object.keys(p.built)[0] ?? 0),
   );
   const previewId = useId();
+  const [scoreOpen, setScoreOpen] = useState(false);
   const gridRef = useRef<HTMLDivElement>(null);
+  // A declared pattern picked below: its facilities light up in the grid.
+  const [claimFocus, setClaimFocus] = useState<number | null>(null);
+  // The rules record cells as the city's keys ("7"); the grid counts 0–11.
+  const claimCells = new Set(
+    (claimFocus === null ? [] : (p.claims[claimFocus]?.cells ?? [])).map(
+      Number,
+    ),
+  );
   const built = p.built[inspected];
   const card = built ? FACILITY_BY_ID[built.cardId] : null;
   const row = Math.floor(inspected / 3) + 1;
@@ -138,7 +159,25 @@ function CityContents({
             <i aria-hidden="true"> / </i>手牌 <b>{p.handCount}</b>
           </span>
         </div>
-        <ResourceStock wallet={p.wallet} />
+        <ResourceStock
+          wallet={p.wallet}
+          scoreAction={
+            <button
+              className="score-detail-toggle"
+              aria-expanded={scoreOpen}
+              onClick={() => setScoreOpen((v) => !v)}
+            >
+              详情
+            </button>
+          }
+        />
+        {scoreOpen && (
+          <ScoreDetail
+            game={game}
+            playerId={p.id}
+            onClose={() => setScoreOpen(false)}
+          />
+        )}
       </section>
       <div className="city-overview">
         <section
@@ -157,7 +196,7 @@ function CityContents({
             </strong>
           </div>
           <div
-            className="city-grid"
+            className={`city-grid ${claimCells.size ? "has-claim-focus" : ""}`}
             ref={gridRef}
             role="group"
             aria-label="3 列 4 行城市格位"
@@ -165,12 +204,21 @@ function CityContents({
             {cells.map((index) => {
               const facility = p.built[index];
               const data = facility ? FACILITY_BY_ID[facility.cardId] : null;
+              // Martin's stacks: the facilities under the top one, top first.
+              const buried = (facility?.layers ?? []).map(
+                (layer) => FACILITY_BY_ID[layer.cardId]?.name ?? "未知设施",
+              );
               return (
                 <button
                   key={index}
-                  className={`city-cell ${data ? `built facility-${data.color}` : "empty"} ${facility?.used ? "pattern-used" : ""} ${inspected === index ? "is-inspected" : ""}`}
+                  className={`city-cell ${data ? `built facility-${data.color}` : "empty"} ${facility?.used ? "pattern-used" : ""} ${buried.length ? "is-stacked" : ""} ${inspected === index ? "is-inspected" : ""} ${claimCells.has(index) ? "claim-member" : ""}`}
                   data-cell={index}
-                  aria-label={`城市 ${index + 1} · ${data?.name ?? "空闲格位"}${facility?.used ? " · 已用于样式" : ""}`}
+                  aria-label={`城市 ${index + 1} · ${data?.name ?? "空闲格位"}${buried.length ? ` · 下层 ${buried.join("、")}` : ""}${facility?.used ? " · 已用于样式" : ""}`}
+                  title={
+                    buried.length
+                      ? `${data?.name} · ${buried.length + 1} 层\n下层：${buried.join("、")}`
+                      : undefined
+                  }
                   aria-controls={previewId}
                   onPointerEnter={() => setInspected(index)}
                   onFocus={() => setInspected(index)}
@@ -180,7 +228,11 @@ function CityContents({
                   }
                 >
                   {data ? (
-                    <img src={data.image} alt={data.name} draggable={false} />
+                    <img
+                      src={assetUrl(data.image)}
+                      alt={data.name}
+                      draggable={false}
+                    />
                   ) : (
                     <span className="empty-slot-mark" aria-hidden="true">
                       ＋
@@ -188,12 +240,27 @@ function CityContents({
                   )}
                   <span className="city-cell-index" aria-hidden="true">
                     {String(index + 1).padStart(2, "0")}
+                    {!!buried.length && (
+                      <em className="city-layer-count">
+                        {buried.length + 1} 层
+                      </em>
+                    )}
                   </span>
-                  <strong>{data?.name ?? "空闲"}</strong>
+                  <strong>
+                    {data?.name ?? "空闲"}
+                    {!!buried.length && (
+                      <span className="city-cell-buried">
+                        下层 {buried.join("、")}
+                      </span>
+                    )}
+                  </strong>
                   {facility?.used && (
                     <span className="city-cell-used" aria-hidden="true">
                       已宣告
                     </span>
+                  )}
+                  {!facility && claimCells.has(index) && (
+                    <span className="claim-gone">设施已移出城市</span>
                   )}
                 </button>
               );
@@ -225,7 +292,7 @@ function CityContents({
                 onClick={() => showCard(card.id)}
               >
                 <img
-                  src={card.image}
+                  src={assetUrl(card.image)}
                   alt={`${card.name}完整牌面`}
                   draggable={false}
                 />
@@ -247,6 +314,19 @@ function CityContents({
                   .map((line, i) => (
                     <p key={i}>{line}</p>
                   ))}
+                {!!built.layers?.length && (
+                  <div className="buried-facilities" aria-label="下层设施">
+                    <p>下层设施保留颜色与唯一性，不参与样式和相邻入场效果。</p>
+                    {built.layers.map((layer, index) => (
+                      <button
+                        key={index}
+                        onClick={() => showCard(layer.cardId)}
+                      >
+                        下层 {index + 1} · {FACILITY_BY_ID[layer.cardId].name} ↗
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="building-preview-note">
                   移到其他格位即可查看下一座建筑。
                 </p>
@@ -254,7 +334,7 @@ function CityContents({
             </div>
           ) : (
             <div className="building-empty-preview">
-              <img src={`/assets/city-model-${p.seat}.svg`} alt="" />
+              <img src={assetUrl(`/assets/city-model-${p.seat}.svg`)} alt="" />
               <h3 aria-live="polite">空闲格位</h3>
               <p>这里还没有设施。</p>
               <span>将鼠标移到已建建筑上，查看牌面与效果。</span>
@@ -264,16 +344,69 @@ function CityContents({
       </div>
       {p.claims.length > 0 && (
         <section className="city-claims" aria-label="已宣告的城市样式">
-          <h3>城市样式</h3>
-          {p.claims.map((c, i) => (
-            <span key={i}>
-              {PATTERN_BY_ID[c.patternId].name} ·{" "}
-              {c.uses === -1 ? "每回合" : `${c.uses} 次剩余`}
-            </span>
-          ))}
+          <h3>
+            已宣告的城市样式
+            <small>点击样式，在上方城市布局中高亮组成它的设施</small>
+          </h3>
+          <div className="claim-cards">
+            {p.claims.map((c, i) => {
+              const card = PATTERN_BY_ID[c.patternId];
+              const on = claimFocus === i;
+              return (
+                <article
+                  key={i}
+                  className={`claim-card ${on ? "is-focused" : ""}`}
+                >
+                  <button
+                    className="claim-card-face"
+                    aria-pressed={on}
+                    title={on ? "再次点击取消高亮" : "高亮组成这个样式的设施"}
+                    onClick={() => {
+                      setClaimFocus(on ? null : i);
+                      if (!on)
+                        gridRef.current?.scrollIntoView({
+                          block: "nearest",
+                          behavior: "smooth",
+                        });
+                    }}
+                  >
+                    <img src={assetUrl(card.image)} alt="" />
+                    <span>
+                      <strong>{card.name}</strong>
+                      <span>
+                        等级 {card.level} · {card.score} 分
+                      </span>
+                      <span className="claim-uses">
+                        {c.uses === -1
+                          ? "效果每回合生效"
+                          : c.uses > 0
+                            ? `特殊行动剩 ${c.uses} 次${c.cooldown > 0 ? " · 本回合已用" : ""}`
+                            : "特殊行动已用完"}
+                      </span>
+                      {on && !c.cells && (
+                        <small>此样式宣告于旧版本，未记录组成设施</small>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    className="secondary-button"
+                    onClick={() =>
+                      onDetail({
+                        title: card.name,
+                        image: card.image,
+                        text: card.description,
+                      })
+                    }
+                  >
+                    查看组合条件
+                  </button>
+                </article>
+              );
+            })}
+          </div>
         </section>
       )}
-      <PersistentEffects player={p} onDetail={onDetail} />
+      <PersistentEffects player={p} pending={pending} onDetail={onDetail} />
       <div className="city-role-zones">
         {[
           { title: "角色弃牌区", cards: p.discard },
@@ -310,9 +443,11 @@ function CityContents({
 }
 function PersistentEffects({
   player,
+  pending,
   onDetail,
 }: {
   player: PlayerView["players"][number];
+  pending: boolean;
   onDetail: (value: { title: string; image?: string; text?: string }) => void;
 }) {
   if (!player.persistent.length) return null;
@@ -340,16 +475,14 @@ function PersistentEffects({
                   })
                 }
               >
-                <img src={role.image} alt={role.name} loading="lazy" />
+                <img
+                  src={assetUrl(role.image)}
+                  alt={role.name}
+                  loading="lazy"
+                />
                 <span>
                   <strong>{role.name}</strong>
-                  <small>
-                    {effect.roleId === "closure"
-                      ? `待建设施 ${effect.stash.length} 张`
-                      : ["dorothy", "passenger"].includes(effect.roleId)
-                        ? `标记 ${effect.markers} / ${effect.roleId === "dorothy" ? 4 : 5}`
-                        : "每次收尾可发动一次"}
-                  </small>
+                  <small>{lastingStatus(effect, pending)}</small>
                 </span>
               </button>
               <p>{role.tactic}</p>
@@ -371,7 +504,11 @@ function PersistentEffects({
                           })
                         }
                       >
-                        <img src={card.image} alt={card.name} loading="lazy" />
+                        <img
+                          src={assetUrl(card.image)}
+                          alt={card.name}
+                          loading="lazy"
+                        />
                         <span>{card.name}</span>
                       </button>
                     );

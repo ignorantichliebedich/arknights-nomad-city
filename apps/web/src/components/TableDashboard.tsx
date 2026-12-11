@@ -1,4 +1,19 @@
-import type { CSSProperties } from "react";
+import { assetUrl } from "../resource-media.ts";
+import {
+  DILEMMA_STATE_TEXT,
+  dilemmaState,
+  specialMarkers,
+  type SpecialMarker,
+} from "../entrepreneur-markers.ts";
+import { useHoverTip } from "./HoverTip.tsx";
+import {
+  Fragment,
+  useCallback,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import {
   ENTERPRISE_IMAGES,
   ENTERPRISE_NAMES,
@@ -6,10 +21,61 @@ import {
   PLAYER_COLORS,
   PLAYER_SYMBOLS,
 } from "../../../../packages/rules/src/data.ts";
-import type { PlayerView } from "../../../../packages/rules/src/types.ts";
+import type {
+  LegalAction,
+  PlayerView,
+  Resource,
+} from "../../../../packages/rules/src/types.ts";
+import { DilemmaPopover } from "./DilemmaPopover.tsx";
 import { FlipNumber, PresidentBadge } from "./TableMotion.tsx";
 import { TablePiece } from "./TablePieces.tsx";
 import { PlayerResourceStrip, ResourceStock } from "./ResourceStock.tsx";
+import { MarkerBox } from "./MarkerBox.tsx";
+import { ResourceScoreTip } from "./ResourceScoreTip.tsx";
+import { EntrepreneurPortrait } from "./EntrepreneurPortrait.tsx";
+import { RoleSlot } from "./CoveredBacks.tsx";
+import {
+  BlueprintPopover,
+  LastingPopover,
+  RolePopover,
+} from "./SeatPopovers.tsx";
+
+/** The seat popover key for Martin's blueprints; role ids never start with #. */
+const BLUEPRINT_POP = "#blueprint";
+import type { CardDetail } from "./EnterprisePanel.tsx";
+import { lastingCount, lastingStatus, roleName } from "../role-status.ts";
+import { oripathyEnterpriseImage } from "../../../../packages/rules/src/oripathy-data.ts";
+
+/**
+ * A seat's status, item by item: each label stays with its number, so a
+ * narrow seat moves a whole item such as 「手牌 4」 to the next line instead
+ * of leaving the number behind. The separator stays at the end of a line.
+ */
+/** The note on an entrepreneur marker: its count, then what it is for. */
+function markerNote(m: SpecialMarker, opens = false) {
+  return (
+    <>
+      <header>
+        <b>{m.label}</b>
+        <span>{m.value}</span>
+      </header>
+      <p>{m.note}</p>
+      {opens && <small>点击查看各色图纸</small>}
+    </>
+  );
+}
+
+function facts(...items: string[]) {
+  return items.map((item, i) => (
+    <Fragment key={i}>
+      <span className="seat-fact">
+        {item}
+        {i < items.length - 1 && "\u00a0·"}
+      </span>
+      {i < items.length - 1 && " "}
+    </Fragment>
+  ));
+}
 
 export function TableDashboard({
   game,
@@ -18,6 +84,10 @@ export function TableDashboard({
   onCity,
   onSupply,
   onEnterprise,
+  onUseDilemma,
+  resourceFocus = null,
+  onResourceFocus,
+  onDetail,
 }: {
   game: PlayerView;
   activeId?: string;
@@ -25,19 +95,77 @@ export function TableDashboard({
   onCity: (id: string) => void;
   onSupply: () => void;
   onEnterprise: () => void;
+  /** Start one of your dilemma actions; absent while it cannot be sent. */
+  onUseDilemma?: (action: LegalAction) => void;
+  /** The resource whose harvestable sites are lit on the map. */
+  resourceFocus?: Resource | null;
+  onResourceFocus?: (type: Resource | null) => void;
+  /** Opens a card face, such as a facility held under a lasting role. */
+  onDetail?: (detail: CardDetail) => void;
 }) {
   const me = game.players.find((p) => p.id === game.me)!;
+  // The dilemma card opened from a seat's tag, shown beside the tag.
+  const [dilemma, setDilemma] = useState<{
+    playerId: string;
+    round: number;
+    anchor: DOMRect;
+  } | null>(null);
+  const closeDilemma = useCallback(() => setDilemma(null), []);
+  // The tags sit inside the seat button: open the card, not the city.
+  const openDilemma =
+    (playerId: string, round: number) =>
+    (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+      if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget.getBoundingClientRect();
+      setSeatPop(null);
+      setDilemma((open) =>
+        open?.playerId === playerId && open.round === round
+          ? null
+          : { playerId, round, anchor },
+      );
+    };
+  // A seat's role cards this round (roleId null), or one of its lasting roles.
+  const [seatPop, setSeatPop] = useState<{
+    playerId: string;
+    roleId: string | null;
+    anchor: DOMRect;
+  } | null>(null);
+  const closeSeatPop = useCallback(() => setSeatPop(null), []);
+  // What an entrepreneur's own marker is for, on a short rest of the pointer.
+  const markerTip = useHoverTip("marker-tip");
+  const openSeatPop =
+    (playerId: string, roleId: string | null) =>
+    (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+      if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget.getBoundingClientRect();
+      setDilemma(null);
+      setSeatPop((open) =>
+        open?.playerId === playerId && open.roleId === roleId
+          ? null
+          : { playerId, roleId, anchor },
+      );
+    };
+  const popOpen = (playerId: string, roleId: string | null) =>
+    seatPop?.playerId === playerId && seatPop.roleId === roleId;
   return (
     <>
-      <section className="resource-tray" aria-label="我的资源配件盘">
+      {markerTip.tip}
+      <ResourceScoreTip player={me} players={game.players.length}>
         <div className="section-label">
           <h2>资源储备</h2>
-          <span>
-            可用标记 <b>{me.availableMarkers}</b>
-          </span>
+          <MarkerBox key={me.id} count={me.availableMarkers} seat={me.seat} />
         </div>
-        <ResourceStock wallet={me.wallet} />
-      </section>
+        <ResourceStock
+          wallet={me.wallet}
+          counter
+          focus={resourceFocus}
+          onFocus={onResourceFocus}
+        />
+      </ResourceScoreTip>
       <section className="player-panel">
         <div className="section-label">
           <h2>
@@ -64,9 +192,16 @@ export function TableDashboard({
             onClick={() => onCity(p.id)}
             aria-label={`查看${p.name}的城市与资源`}
           >
-            <div className="entrepreneur-portrait">
-              <img src={`/assets/avatar-${p.seat}.webp?v=founders`} alt="" />
-              <span>{PLAYER_SYMBOLS[p.seat]}</span>
+            <div className="player-row-lead">
+              <RoleSlot
+                player={p}
+                open={popOpen(p.id, null)}
+                onOpen={openSeatPop(p.id, null)}
+              />
+              <div className="entrepreneur-portrait">
+                <EntrepreneurPortrait player={p} />
+                <span>{PLAYER_SYMBOLS[p.seat]}</span>
+              </div>
             </div>
             {game.players[game.first]?.id === p.id && (
               <PresidentBadge compact />
@@ -93,15 +228,132 @@ export function TableDashboard({
                 {game.parallel
                   ? game.parallel.ready.includes(p.id)
                     ? game.parallel.kind === "select-role"
-                      ? `✓ 已盖放 · 手牌 ${p.handCount}`
+                      ? facts("✓ 已盖放", `手牌 ${p.handCount}`)
                       : "✓ 已确认方案"
                     : connectedIds && !connectedIds.includes(p.id)
                       ? "离线 · 等待返回"
                       : game.parallel.kind === "select-role"
                         ? "选牌中…"
                         : "规划路线与路费…"
-                  : `可用标记 ${p.availableMarkers} · 手牌 ${p.handCount}`}
+                  : facts(
+                      `可用标记 ${p.availableMarkers}`,
+                      `手牌 ${p.handCount}`,
+                    )}
               </small>
+              {specialMarkers(p).length > 0 && (
+                <small className="entrepreneur-special">
+                  {specialMarkers(p).map((m) =>
+                    m.pop ? (
+                      <span
+                        key={m.label}
+                        className="special-chip"
+                        data-seat-pop
+                        role="button"
+                        tabIndex={0}
+                        aria-haspopup="dialog"
+                        aria-expanded={popOpen(p.id, BLUEPRINT_POP)}
+                        aria-label={`查看${p.name}的${m.label}：${m.value}`}
+                        onMouseEnter={(e) =>
+                          markerTip.show(e.currentTarget, markerNote(m, true))
+                        }
+                        onMouseLeave={markerTip.hide}
+                        onClick={(e) => {
+                          markerTip.hide();
+                          openSeatPop(p.id, BLUEPRINT_POP)(e);
+                        }}
+                        onKeyDown={openSeatPop(p.id, BLUEPRINT_POP)}
+                      >
+                        {m.label} <b>{m.value}</b>
+                      </span>
+                    ) : (
+                      <span
+                        key={m.label}
+                        aria-label={`${m.label} ${m.value}：${m.note}`}
+                        onMouseEnter={(e) =>
+                          markerTip.show(e.currentTarget, markerNote(m))
+                        }
+                        onMouseLeave={markerTip.hide}
+                      >
+                        {m.label} <b>{m.value}</b>
+                      </span>
+                    ),
+                  )}
+                </small>
+              )}
+              {!!p.oripathy?.dilemmas.length && (
+                <small
+                  className="dilemma-strip"
+                  aria-label={`${p.name}的抉择：${p.oripathy.dilemmas
+                    .map(
+                      (d) =>
+                        `第 ${d.round} 回合 ${d.side} ${DILEMMA_STATE_TEXT[dilemmaState(d)]}`,
+                    )
+                    .join("，")}`}
+                >
+                  {p.oripathy.dilemmas.map((d) => {
+                    const state = dilemmaState(d);
+                    return (
+                      <span
+                        key={d.round}
+                        className="dilemma-chip"
+                        data-state={state}
+                        role="button"
+                        tabIndex={0}
+                        aria-haspopup="dialog"
+                        aria-expanded={
+                          dilemma?.playerId === p.id &&
+                          dilemma.round === d.round
+                        }
+                        aria-label={`查看${p.name}第 ${d.round} 回合 ${d.side} 方案（${DILEMMA_STATE_TEXT[state]}）`}
+                        title={`第 ${d.round} 回合 ${d.side} 方案 · ${DILEMMA_STATE_TEXT[state]} · 点击查看`}
+                        onClick={openDilemma(p.id, d.round)}
+                        onKeyDown={openDilemma(p.id, d.round)}
+                      >
+                        {d.round}
+                        {d.side}
+                        <i aria-hidden="true">
+                          {{ ready: "●", used: "✓", passive: "∞" }[state]}
+                        </i>
+                      </span>
+                    );
+                  })}
+                </small>
+              )}
+              {p.persistent.length > 0 && (
+                <small
+                  className="lasting-strip"
+                  aria-label={`${p.name}的持续角色：${p.persistent
+                    .map(
+                      (v) =>
+                        `${roleName(v.roleId)}（${lastingStatus(v, !!game.oripathy?.pendingRulings)}）`,
+                    )
+                    .join("，")}`}
+                >
+                  {p.persistent.map((v) => {
+                    const count = lastingCount(v);
+                    return (
+                      <span
+                        key={v.roleId}
+                        className="lasting-chip"
+                        data-seat-pop
+                        data-role={v.roleId}
+                        role="button"
+                        tabIndex={0}
+                        aria-haspopup="dialog"
+                        aria-expanded={popOpen(p.id, v.roleId)}
+                        aria-label={`查看${p.name}的持续角色${roleName(v.roleId)}（${lastingStatus(v, !!game.oripathy?.pendingRulings)}）`}
+                        title={`持续角色 · ${roleName(v.roleId)} · ${lastingStatus(v, !!game.oripathy?.pendingRulings)} · 点击查看`}
+                        onClick={openSeatPop(p.id, v.roleId)}
+                        onKeyDown={openSeatPop(p.id, v.roleId)}
+                      >
+                        <i aria-hidden="true">∞</i>
+                        {roleName(v.roleId)}
+                        {count !== null && <b>{count}</b>}
+                      </span>
+                    );
+                  })}
+                </small>
+              )}
             </div>
             <span className="entrepreneur-score">
               <FlipNumber value={p.wallet.score} />
@@ -110,6 +362,40 @@ export function TableDashboard({
             <PlayerResourceStrip wallet={p.wallet} />
           </button>
         ))}
+        {dilemma && (
+          <DilemmaPopover
+            game={game}
+            {...dilemma}
+            onClose={closeDilemma}
+            onUse={onUseDilemma}
+          />
+        )}
+        {seatPop &&
+          (seatPop.roleId === BLUEPRINT_POP ? (
+            <BlueprintPopover
+              game={game}
+              playerId={seatPop.playerId}
+              anchor={seatPop.anchor}
+              onClose={closeSeatPop}
+              onDetail={onDetail}
+            />
+          ) : seatPop.roleId ? (
+            <LastingPopover
+              game={game}
+              playerId={seatPop.playerId}
+              roleId={seatPop.roleId}
+              anchor={seatPop.anchor}
+              onClose={closeSeatPop}
+              onDetail={onDetail}
+            />
+          ) : (
+            <RolePopover
+              game={game}
+              playerId={seatPop.playerId}
+              anchor={seatPop.anchor}
+              onClose={closeSeatPop}
+            />
+          ))}
       </section>
       <section className="table-overviews" aria-label="桌面配件">
         <button
@@ -121,7 +407,10 @@ export function TableDashboard({
             {Array.from({ length: 12 }, (_, i) => (
               <span key={i}>
                 {me.built[i] && (
-                  <img src={FACILITY_BY_ID[me.built[i].cardId].image} alt="" />
+                  <img
+                    src={assetUrl(FACILITY_BY_ID[me.built[i].cardId].image)}
+                    alt=""
+                  />
                 )}
               </span>
             ))}
@@ -150,7 +439,7 @@ export function TableDashboard({
             {game.market.slice(0, 3).map((id) => (
               <img
                 key={id}
-                src={FACILITY_BY_ID[id.split("@")[0]].image}
+                src={assetUrl(FACILITY_BY_ID[id.split("@")[0]].image)}
                 alt=""
               />
             ))}
@@ -171,7 +460,15 @@ export function TableDashboard({
           >
             <div className="mini-enterprise" aria-hidden="true">
               {game.activeEnterprises.slice(0, 2).map((id) => (
-                <img key={id} src={ENTERPRISE_IMAGES[id]} alt="" />
+                <img
+                  key={id}
+                  src={assetUrl(
+                    game.oripathy
+                      ? (oripathyEnterpriseImage(id) ?? ENTERPRISE_IMAGES[id])
+                      : ENTERPRISE_IMAGES[id],
+                  )}
+                  alt=""
+                />
               ))}
             </div>
             <div>
