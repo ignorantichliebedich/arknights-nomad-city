@@ -8,7 +8,12 @@ import type {
   PlayerView,
   Resource,
 } from "./types.ts";
-import { canLookAhead, DEFAULT_LOOKAHEAD, lookahead } from "./bot-lookahead.ts";
+import {
+  canLookAhead,
+  searchOptions,
+  lookahead,
+  type SearchStats,
+} from "./bot-lookahead.ts";
 import { expectedFind } from "./bot-map.ts";
 import { explainChoice } from "./bot-teach.ts";
 import {
@@ -766,13 +771,14 @@ export function planBotTurn(
   state?: GameState,
   /** Weight overrides, used by self-play tuning. */
   weights?: Partial<BotWeights>,
+  report?: (stats: SearchStats) => void,
 ): {
   action: LegalAction | null;
   memory: BotMemory;
   switched?: BotSwitch;
   remarks: string[];
 } {
-  const deadline = performance.now() + DEFAULT_LOOKAHEAD.budgetMs;
+  const started = performance.now();
   const start = memory ?? startMemory(view, profile, seed);
   const remarks: string[] = [];
   const beginner = start.difficulty === "beginner";
@@ -858,6 +864,7 @@ export function planBotTurn(
   const ranked = rankBotActions(view, style);
   const roll = slipRoll(view, seed);
   if (next.difficulty === "hard" && state && canLookAhead(state)) {
+    const options = searchOptions(view);
     const action = lookahead(
       state,
       view,
@@ -865,9 +872,10 @@ export function planBotTurn(
       style,
       chooseBotAction,
       Math.floor(roll("lookahead") * 4294967295),
-      undefined,
+      options,
       tuning?.prior ?? lookaheadPrior(next.persona, !!view.oripathy),
-      deadline,
+      started + options.budgetMs,
+      report,
     );
     noteRole(next, view, action ?? undefined);
     return { action, memory: next, switched, remarks };

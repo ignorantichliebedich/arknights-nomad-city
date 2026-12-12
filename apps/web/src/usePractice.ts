@@ -146,6 +146,8 @@ export function usePractice() {
       clearError: () => setError(""),
       // Practice tables are solo; nobody can ask to take a seat over.
       claims: [],
+      chat: [],
+      sendChat: () => false,
       decideClaim: () => {},
       // Practice has no finished game to review.
       review: null,
