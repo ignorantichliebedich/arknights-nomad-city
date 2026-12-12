@@ -9,6 +9,7 @@ import * as v024 from "../apps/server/src/replay/v024/engine.ts";
 import * as v025 from "../apps/server/src/replay/v025/engine.ts";
 import {
   applyCommand,
+  createGame,
   getLegalActions,
   projectView,
 } from "../packages/rules/src/engine.ts";
@@ -152,7 +153,7 @@ it("复盘 v0.25.1 的指挥中枢行动，并沿原时间线接续新版指令"
     body: JSON.stringify({ playerId: "a", engine: "v0.25", command }),
   });
   const currentRow = commandRow(current, "a", pick);
-  expect(JSON.parse(currentRow.body).engine).toBe("v0.26");
+  expect(JSON.parse(currentRow.body).engine).toBe("v0.29");
   const rows = numbered([
     snapshotRow("start", start),
     row25(old, special),
@@ -161,4 +162,81 @@ it("复盘 v0.25.1 的指挥中枢行动，并沿原时间线接续新版指令"
   ]);
   expect(rebuild(rows, current, oldAfter.log.length)).toEqual(oldAfter);
   expect(rebuild(rows, current, current.log.length)).toEqual(current);
+});
+
+it("复盘 v0.29 之前马丁用普通建设造图纸的对局，之后的指令按新规则", () => {
+  const start = createGame(seats, { seed: 7, oripathy: true });
+  start.phase = "actions";
+  start.players[0].city = "B-01";
+  start.decision = null;
+  start.queue = [];
+  start.players[0].wallet.cash = 60;
+  start.players[0].oripathy!.entrepreneur = "martin";
+  start.players[0].oripathy!.blueprint = ["o-urban-red@p0-0"];
+  const build = getLegalActions(start, "a").find(
+    (a) => a.command.optionId === "build" || a.label.startsWith("建设"),
+  )!.command;
+  const now = applyCommand(start, "a", build);
+  expect(now.decision!.options.some((o) => o.id.startsWith("o-urban-"))).toBe(
+    false,
+  );
+  const open = structuredClone(start);
+  open.oripathy!.openBlueprints = true;
+  const asked = applyCommand(open, "a", build);
+  const pick = asked.decision!.options.find((o) =>
+    o.id.startsWith("o-urban-red@p0-0:"),
+  )!;
+  const choose: Command = { type: "choose", optionId: pick.id };
+  const built = applyCommand(asked, "a", choose);
+  const row26 = (game: GameState, command: Command) => ({
+    kind: "command" as const,
+    logLength: game.log.length,
+    body: JSON.stringify({ playerId: "a", engine: "v0.26", command }),
+  });
+  const rows = numbered([
+    snapshotRow("start", start),
+    row26(asked, build),
+    row26(built, choose),
+  ]);
+  const shown = rebuild(rows, built, built.log.length)!;
+  expect(shown.oripathy!.openBlueprints).toBeUndefined();
+  delete built.oripathy!.openBlueprints;
+  expect(shown).toEqual(built);
+  // The same commands under the new rule do not lead there.
+  const tagged = rows.map((r) => ({
+    ...r,
+    body: r.body.replace('"v0.26"', '"v0.29"'),
+  }));
+  expect(rebuild(tagged, built, built.log.length)).toBeNull();
+});
+
+it("复盘动员配套体系还是放置影响力时的对局，之后的指令按替换结算", () => {
+  const start = createGame(seats, { seed: 7 });
+  start.phase = "actions";
+  start.players[0].city = "B-01";
+  start.decision = null;
+  start.queue = [];
+  start.patterns = ["mobilize"];
+  start.players[0].claims = [{ patternId: "mobilize", cooldown: 0, uses: -1 }];
+  const special: Command = { type: "special", patternId: "mobilize" };
+  const { mobilizePlaces: _, ...asked } = applyCommand(
+    { ...start, mobilizePlaces: true },
+    "a",
+    special,
+  );
+  expect(asked.decision!.kind).toBe("place");
+  expect(asked.log.at(-1)!.text).toContain("放置 1 个影响力");
+  const rows = (engine: string) =>
+    numbered([
+      snapshotRow("start", start),
+      {
+        kind: "command" as const,
+        logLength: asked.log.length,
+        body: JSON.stringify({ playerId: "a", engine, command: special }),
+      },
+    ]);
+  for (const engine of ["v0.26", "v0.28"])
+    expect(rebuild(rows(engine), asked, asked.log.length)).toEqual(asked);
+  for (const engine of ["v0.28.1", "v0.29"])
+    expect(rebuild(rows(engine), asked, asked.log.length)).toBeNull();
 });
