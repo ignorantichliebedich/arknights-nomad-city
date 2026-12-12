@@ -3,6 +3,49 @@ import { fixture } from "./fixtures/table.ts";
 import { RoomStore } from "../../apps/server/src/store.ts";
 import { WebSocket } from "ws";
 
+test("聊天固定在底部，连发后保留草稿，倒计时结束再手动发送", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await fixture(page, "actions", 2);
+  const form = page.locator(".room-chat form");
+  const button = form.locator('button[type="submit"]');
+  const input = form.getByRole("textbox");
+  await expect(page.locator(".room-chat.compact")).toBeVisible();
+  const bottom = () =>
+    form.evaluate(
+      (el) =>
+        el.closest(".table-area")!.getBoundingClientRect().bottom -
+        el.getBoundingClientRect().bottom,
+    );
+  expect(await bottom()).toBeCloseTo(54, 0);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(input).toBeVisible();
+  expect(await bottom()).toBeCloseTo(54, 0);
+  const role = page.locator(".selected-role-summary");
+  await expect(role).toBeVisible();
+  expect((await form.boundingBox())!.y + 36).toBeLessThan(
+    (await role.boundingBox())!.y,
+  );
+  await input.fill("第一条");
+  await input.press("Enter");
+  await input.fill("第二条");
+  await button.click();
+  await expect(button).toHaveText(/[1-5] 秒/);
+  await input.fill("冷却期间的草稿");
+  await input.press("Enter");
+  await expect(button).toBeDisabled();
+  await expect(input).toHaveValue("冷却期间的草稿");
+  await page.screenshot({
+    path: `test-results/${info.project.name}-chat-cooldown.png`,
+  });
+  await expect(button).toBeEnabled({ timeout: 7500 });
+  await expect(input).toHaveValue("冷却期间的草稿");
+  await button.click();
+  await page.locator(".chat-toggle").click();
+  await expect(page.locator(".chat-lines article")).toHaveCount(3);
+});
+
 test.describe("触屏聊天", () => {
   test.use({ hasTouch: true, viewport: { width: 844, height: 390 } });
   test("发送后恢复棋桌，气泡标明昵称", async ({ page }, info) => {

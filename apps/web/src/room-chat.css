@@ -8,7 +8,8 @@
 .room-chat {
   position: absolute;
   right: 7px;
-  bottom: 10px;
+  /* Keep a fixed slot just above the bottom row of role controls. */
+  bottom: 54px;
   width: min(296px, calc(var(--map-gutter) - 14px));
   color: #f4e9ce;
   pointer-events: auto;

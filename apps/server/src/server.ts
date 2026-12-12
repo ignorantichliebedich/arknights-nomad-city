@@ -54,6 +54,7 @@ import { capacity, modeFor } from "../../../packages/shared/lobby.ts";
 import {
   CHAT_HISTORY,
   CHAT_LIMIT,
+  chatCooldown,
   type ChatLine,
 } from "../../../packages/shared/chat.ts";
 import { RESOURCE_PACK_MANIFEST } from "../../../packages/shared/resource-pack.ts";
@@ -1236,7 +1237,11 @@ export function createGameServer(options: ServerOptions = {}) {
           broadcast(room.id);
           const history = chats.get(room.id);
           if (room.game && history?.length)
-            send(ws, { type: "chat-history", lines: history });
+            send(ws, {
+              type: "chat-history",
+              lines: history,
+              cooldownMs: chatCooldown(history, seat.id, Date.now()),
+            });
           // Requests made while this player was away still wait for an answer.
           for (const claim of claims.open(room.id, seat.id))
             send(ws, claimPrompt(claim));
@@ -1257,6 +1262,13 @@ export function createGameServer(options: ServerOptions = {}) {
       }
       if (message.type === "chat") {
         try {
+          const lines = chats.get(client.roomId) ?? [];
+          const now = Date.now();
+          const cooldownMs = chatCooldown(lines, client.playerId, now);
+          if (cooldownMs > 0) {
+            send(ws, { type: "chat-cooldown", cooldownMs });
+            return;
+          }
           rate(`chat:${client.playerId}`, 30);
           const text =
             typeof message.text === "string" ? message.text.trim() : "";
@@ -1276,13 +1288,15 @@ export function createGameServer(options: ServerOptions = {}) {
             id: randomUUID(),
             playerId: seat.id,
             name: seat.name,
-            at: Date.now(),
+            at: now,
             text,
           };
-          const lines = chats.get(client.roomId) ?? [];
           lines.push(line);
           if (lines.length > CHAT_HISTORY) lines.shift();
           chats.set(client.roomId, lines);
+          const remaining = chatCooldown(lines, seat.id, now);
+          if (remaining > 0)
+            send(ws, { type: "chat-cooldown", cooldownMs: remaining });
           for (const [peer, other] of clients)
             if (other.roomId === client.roomId)
               send(peer, { type: "chat", line });

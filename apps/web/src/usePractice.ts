@@ -147,6 +147,7 @@ export function usePractice() {
       // Practice tables are solo; nobody can ask to take a seat over.
       claims: [],
       chat: [],
+      chatUntil: 0,
       sendChat: () => false,
       decideClaim: () => {},
       // Practice has no finished game to review.

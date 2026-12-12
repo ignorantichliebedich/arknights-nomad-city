@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { PlayerView } from "../../../packages/rules/src/types.ts";
 import type { PlayerCount } from "../../../packages/shared/lobby.ts";
-import { CHAT_HISTORY, type ChatLine } from "../../../packages/shared/chat.ts";
+import {
+  CHAT_HISTORY,
+  CHAT_WINDOW_MS,
+  type ChatLine,
+} from "../../../packages/shared/chat.ts";
 import type {
   BotPersona,
   BotProfile,
@@ -109,6 +113,8 @@ export type Review = {
 };
 export function useRoom(roomId: string, token: string) {
   const [chat, setChat] = useState<(ChatLine & { receivedAt?: number })[]>([]);
+  const [chatUntil, setChatUntil] = useState(0);
+  const lastSend = useRef(-Infinity);
   const [room, setRoom] = useState<RoomView | null>(null);
   const [status, setStatus] = useState<
     "connecting" | "online" | "offline" | "replaced"
@@ -130,6 +136,8 @@ export function useRoom(roomId: string, token: string) {
     let attempts = 0;
     setRoom(null);
     setChat([]);
+    setChatUntil(0);
+    lastSend.current = -Infinity;
     setClaims([]);
     setReview(null);
     setStatus("connecting");
@@ -213,6 +221,13 @@ export function useRoom(roomId: string, token: string) {
           return;
         }
         if (message.type === "chat-history") setChat(message.lines);
+        if (
+          message.type === "chat-cooldown" ||
+          message.type === "chat-history"
+        ) {
+          setChatUntil(performance.now() + (message.cooldownMs ?? 0));
+          lastSend.current = -Infinity;
+        }
         if (message.type === "chat") {
           const line = { ...message.line, receivedAt: Date.now() };
           setChat((lines) => [...lines, line].slice(-CHAT_HISTORY));
@@ -361,10 +376,20 @@ export function useRoom(roomId: string, token: string) {
   return {
     room,
     chat,
+    chatUntil,
     sendChat(text: string) {
-      if (status !== "online" || socket.current?.readyState !== WebSocket.OPEN)
+      const now = performance.now();
+      if (
+        now < chatUntil ||
+        status !== "online" ||
+        socket.current?.readyState !== WebSocket.OPEN
+      )
         return false;
       socket.current.send(JSON.stringify({ type: "chat", text }));
+      // Close the gap before the server's cooldown arrives on a slow connection.
+      if (now - lastSend.current < CHAT_WINDOW_MS)
+        setChatUntil(now + CHAT_WINDOW_MS);
+      lastSend.current = now;
       return true;
     },
     status,

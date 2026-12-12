@@ -15,7 +15,7 @@ import "../room-chat.css";
 
 type ChatNetwork = Pick<
   ReturnType<typeof useRoom>,
-  "room" | "chat" | "sendChat" | "status"
+  "room" | "chat" | "sendChat" | "status" | "chatUntil"
 >;
 
 export function RoomChat({
@@ -29,6 +29,17 @@ export function RoomChat({
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const [seconds, setSeconds] = useState(0);
+  useLayoutEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const remaining = Math.max(0, net.chatUntil - performance.now());
+      setSeconds(Math.ceil(remaining / 1000));
+      if (remaining > 0) timer = setTimeout(tick, remaining % 1000 || 1000);
+    }
+    tick();
+    return () => clearTimeout(timer);
+  }, [net.chatUntil]);
   const [seen, setSeen] = useState(net.chat.at(-1)?.id);
   const layer = useRef<HTMLDivElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -87,7 +98,6 @@ export function RoomChat({
   }, [open, phone]);
   const color = (seat: number) =>
     ({ "--speaker": PLAYER_COLORS[seat] }) as CSSProperties;
-  const anchor = anchors[players.at(-1)!.id];
   return (
     <div className="chat-layer" ref={layer}>
       {!open &&
@@ -106,13 +116,6 @@ export function RoomChat({
       <section
         aria-label="房间聊天"
         className={`room-chat ${compact ? "compact" : ""} ${open ? "open" : ""}`}
-        style={
-          !phone && anchor
-            ? {
-                bottom: `clamp(8px, calc(100% - ${anchor}px - 70px), ${open ? "55%" : "100%"})`,
-              }
-            : undefined
-        }
         onKeyDown={(event) => {
           event.stopPropagation();
           if (event.key === "Escape") setOpen(false);
@@ -210,9 +213,12 @@ export function RoomChat({
               />
               <button
                 type="submit"
-                disabled={!draft.trim() || net.status !== "online"}
+                disabled={
+                  seconds > 0 || !draft.trim() || net.status !== "online"
+                }
+                title={seconds > 0 ? `连续发言，请等 ${seconds} 秒` : undefined}
               >
-                发送
+                {seconds > 0 ? `${seconds} 秒` : "发送"}
               </button>
             </>
           )}
