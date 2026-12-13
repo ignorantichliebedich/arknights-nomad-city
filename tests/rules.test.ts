@@ -122,6 +122,36 @@ describe("规则引擎", () => {
       expect(s.players[1].wallet.score).toBe(3);
     }
   });
+  it("指定起始席位后，开局顺序、起始资金与两人后手补偿都从该席位算起", () => {
+    const seats = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `玩家${i}` }));
+    let s = createGame(seats(3), { seed: 42, first: 2 });
+    expect(s.first).toBe(2);
+    const picks: string[] = [];
+    while (s.round === 1 && s.phase === "setup" && s.decision) {
+      if (s.decision.kind === "initial-node") picks.push(s.decision.playerId);
+      s = choose(s);
+    }
+    expect(picks).toEqual(["p2", "p0", "p1"]);
+    expect(s.phase).toBe("select");
+    expect(s.players.map((p) => p.wallet.cash)).toEqual([12, 18, 10]);
+
+    let two = createGame(seats(2), { seed: 42, first: 1 });
+    while (two.phase === "setup" || two.decision?.kind !== "select-role")
+      two = choose(two);
+    expect(two.players[0].wallet.score).toBe(3);
+    expect(two.players[1].wallet.score).toBe(0);
+
+    const expert = createGame(seats(3), {
+      oripathy: true,
+      expert: true,
+      seed: 42,
+      first: 1,
+    });
+    // Entrepreneurs are drafted from the last seat in turn order backwards.
+    expect(expert.decision?.playerId).toBe("p0");
+    expect(() => createGame(seats(3), { first: 3 })).toThrow();
+  });
   it("拒绝越权行动且原状态保持不变", () => {
     const s = fixture();
     const before = JSON.stringify(s);
@@ -298,6 +328,49 @@ describe("规则引擎", () => {
     s.players[0].city = "A-01";
     expect(scoreGame(s)[0].regions.A).toBe(3);
   });
+  it("盖放的角色牌只公开卡背：普通、罗德岛与流形各有其背，翻开后不再算盖牌", () => {
+    const s = fixture();
+    const [a, b, c] = s.players;
+    a.selected = "texas";
+    a.revealed = false;
+    b.selected = "w";
+    b.revealed = false;
+    b.coveredFlows = ["o-flow-a"];
+    c.selected = "liskarm";
+    c.revealed = true;
+    const view = projectView(s, "p2");
+    expect(view.players[0]).toMatchObject({
+      selected: null,
+      coveredBacks: ["role"],
+    });
+    expect(view.players[1]).toMatchObject({
+      selected: null,
+      coveredFlows: [],
+      coveredBacks: ["rhodes", "flow"],
+    });
+    expect(view.players[2].coveredBacks).toEqual([]);
+  });
+  it("牌桌视图的区域影响力与终局区域分一致，平局列出并列者", () => {
+    const s = fixture();
+    for (const site of Object.values(s.sites)) site.slots.fill(null);
+    s.players.forEach((p) => (p.city = null));
+    s.sites["A-01"].slots = ["p0", "p1"];
+    s.players[2].city = "E-01";
+    const view = projectView(s, "p1");
+    const a = view.regionStandings!.find((r) => r.region === "A")!;
+    expect(a.leaders).toEqual(["p0", "p1"]);
+    expect(a.winner).toBeNull();
+    expect(a.players.map((v) => v.total)).toEqual([1, 1, 0]);
+    const e = view.regionStandings!.find((r) => r.region === "E")!;
+    expect(e.players[2]).toMatchObject({ influence: 0, city: 2, total: 2 });
+    expect(e).toMatchObject({ winner: "p2", points: 4 });
+    const scores = scoreGame(s);
+    for (const r of view.regionStandings!)
+      for (const line of scores)
+        expect(line.regions[r.region]).toBe(
+          r.winner === line.playerId ? r.points : undefined,
+        );
+  });
   it("资源分按 9/8/6/1 转换，与金券分开", () => {
     const s = fixture();
     s.players[0].wallet = {
@@ -396,6 +469,71 @@ describe("规则引擎", () => {
       }
     },
   );
+  // 《游城拓荒：铸基者》勘误（2023-12-15）将规则书第 7 页城市移动第 3 步
+  // 更正为「在出发点放置影响力」；「免费」只是跳过支付。
+  function moveFrom(s: GameState, steps?: GameState["decision"]) {
+    for (const site of Object.values(s.sites)) site.slots.fill(null);
+    for (const n of s.board.nodes) {
+      s.sites[n.id].resource ??= "rock";
+      s.sites[n.id].amount ??= 1;
+    }
+    s.players.forEach((p) => (p.city = null));
+    s.players[0].city = "A-01";
+    s.players[0].wallet.ore = 10;
+    const moved = steps
+      ? applyCommand({ ...s, decision: steps }, "p0", {
+          type: "choose",
+          optionId: "go",
+        })
+      : applyCommand(s, "p0", { type: "main", action: "city" });
+    return applyCommand(moved, "p0", {
+      type: "choose",
+      optionId: moved.decision!.options[0].id,
+    });
+  }
+  it("城市移动后只在出发点放置影响力", () => {
+    const placed = moveFrom(fixture());
+    expect(placed.players[0].city).not.toBe("A-01");
+    expect(placed.decision!.kind).toBe("place");
+    expect(
+      placed.decision!.options.every((o) => o.id.startsWith("A-01:")),
+    ).toBe(true);
+  });
+  it("免费移动并在航道放置：出发点和经过的航道各放一个", () => {
+    const placed = moveFrom(fixture(), {
+      playerId: "p0",
+      title: "测试",
+      kind: "effect",
+      options: [
+        {
+          id: "go",
+          label: "免费移动城市并在航道放置",
+          steps: [
+            {
+              kind: "city",
+              actor: "p0",
+              data: { free: true, placeRoad: true },
+            },
+          ],
+        },
+      ],
+    });
+    expect(placed.players[0].wallet.ore).toBe(10);
+    expect(
+      placed.decision!.options.every((o) => o.id.startsWith("A-01:")),
+    ).toBe(true);
+    const next = applyCommand(placed, "p0", {
+      type: "choose",
+      optionId: placed.decision!.options[0].id,
+    });
+    expect(next.sites["A-01"].slots).toContain("p0");
+    expect(next.decision!.kind).toBe("place");
+    const road = next.decision!.options[0].id.split(":")[0];
+    expect(next.board.roads.some((r) => r.id === road)).toBe(true);
+    expect(
+      next.decision!.options.every((o) => o.id.startsWith(`${road}:`)),
+    ).toBe(true);
+  });
   it("自己控制的航道免费，公路免费，其他航道每条2金券", () => {
     const s = fixture();
     s.players[0].city = "A-01";
@@ -475,6 +613,52 @@ describe("规则引擎", () => {
     expect(s.players[0].wallet).toEqual(initial);
     s = choose(s, "done");
     expect(s.players[0].wallet).toEqual({ ...initial, rock: initial.rock + 1 });
+  });
+  it("采集时可改走同价的另一条航道，自己决定路费付给谁", () => {
+    let s = fixture(2);
+    for (const site of Object.values(s.sites)) {
+      site.slots.fill(null);
+      site.publicRoad = false;
+    }
+    s.players[0].city = "A-01";
+    s.players[1].city = "C-03";
+    s.sites["A-03"].resource = "rock";
+    s.sites["A-03"].amount = 1;
+    s.sites["A-03"].slots[0] = "p0";
+    // The usual way, A-1 then A-2, pays p1 for A-1.
+    s.sites["A-1"].slots[0] = "p1";
+    const cash = [s.players[0].wallet.cash, s.players[1].wallet.cash];
+    s.phase = "harvest";
+    s.decision = {
+      playerId: "p0",
+      kind: "fixture",
+      title: "采集场景",
+      options: [
+        {
+          id: "begin",
+          label: "开始",
+          steps: [{ kind: "harvest", actor: "p0" }],
+        },
+      ],
+    };
+    s = choose(s, "begin");
+    s = choose(s, "A-03");
+    expect(s.decision!.map!.roads).toEqual(["A-1", "A-2"]);
+    const other = s.decision!.options.find((o) =>
+      o.label.includes("经 R-1 付银行"),
+    );
+    expect(other?.label).toContain("总路费 4");
+    s = choose(s, other!.id);
+    expect(s.decision!.map!.roads.sort()).toEqual(["D-2", "R-1"]);
+    // Changing back is offered too, and the site stays chosen.
+    expect(
+      s.decision!.options.some((o) => o.label.includes("经 A-1 付玩家2")),
+    ).toBe(true);
+    expect(s.decision!.map!.selected).toEqual(["A-03"]);
+    s = choose(s, "done");
+    while (s.decision?.kind === "toll") s = choose(s);
+    expect(s.players[0].wallet.cash).toBe(cash[0] - 4);
+    expect(s.players[1].wallet.cash).toBe(cash[1]);
   });
   it("样式可以旋转、不能镜像，已用于宣告的设施不能重复使用", () => {
     const s = fixture();

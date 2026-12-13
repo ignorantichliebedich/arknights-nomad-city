@@ -1,6 +1,9 @@
 import { ROLE_BY_ID } from "../../../packages/rules/src/data.ts";
 import type { PlayerView } from "../../../packages/rules/src/types.ts";
 import type { AudioPreferences, AudioCue } from "./audio-config.ts";
+import { readVoiceCatalog, type VoiceClip } from "./voice-catalog.ts";
+import { assetFetch, assetUrl } from "./resource-media.ts";
+import { roleActivationsForTransition } from "./role-skills.ts";
 export type RoleVoice = {
   roleId: string;
   kind: "cover" | "strategy" | "tactic";
@@ -20,38 +23,29 @@ export function voicesForTransition(
   if (
     me?.selected &&
     me.selected !== old?.selected &&
-    old?.hand.includes(me.selected) &&
+    (old?.hand.includes(me.selected) ||
+      (before.decision?.kind === "o:hellagur-cover" &&
+        old?.discard.includes(me.selected))) &&
     !me.hand.includes(me.selected) &&
-    added.some((e) => e.actor === next.me && e.text === "盖放了一张角色牌")
+    !me.discard.includes(me.selected) &&
+    added.some(
+      (e) =>
+        e.actor === next.me &&
+        (e.text === "盖放了一张角色牌" ||
+          (before.decision?.playerId === next.me &&
+            before.decision.kind === "o:hellagur-cover" &&
+            (e.text === ROLE_BY_ID[me.selected!]?.name ||
+              e.text.endsWith(` → ${ROLE_BY_ID[me.selected!]?.name}`)))),
+    )
   )
     result.push({ roleId: me.selected, kind: "cover" });
-  for (const event of added) {
-    const actor = next.players.find((p) => p.id === event.actor),
-      role = actor?.selected ? ROLE_BY_ID[actor.selected] : undefined;
-    if (
-      !role ||
-      !actor?.revealed ||
-      !event.text.startsWith(`使用 ${role.name} · `)
-    )
-      continue;
-    const mode = event.text.slice(`使用 ${role.name} · `.length);
-    for (const kind of mode === "策略后计谋"
-      ? ["strategy", "tactic"]
-      : mode === "计谋后策略"
-        ? ["tactic", "strategy"]
-        : mode === "策略"
-          ? ["strategy"]
-          : mode === "计谋"
-            ? ["tactic"]
-            : [])
-      result.push({ roleId: role.id, kind: kind as RoleVoice["kind"] });
-  }
+  for (const event of roleActivationsForTransition(before, next))
+    for (const kind of event.kinds) result.push({ roleId: event.roleId, kind });
   return result;
 }
 
-type Clip = { roleId: string; language: "zh" | "ja"; cue: string; src: string };
 export class RoleVoicePlayer {
-  private clips: Clip[] = [];
+  private clips: VoiceClip[] = [];
   private loading: Promise<void> | null = null;
   private audio: HTMLAudioElement | null = null;
   private generation = 0;
@@ -72,24 +66,12 @@ export class RoleVoicePlayer {
     this.cue = cue;
   }
   load() {
-    this.loading ??= fetch("/audio/voices.json", { cache: "no-cache" })
+    this.loading ??= assetFetch("/audio/voices.json", { cache: "no-cache" })
       .then(async (response) => {
         if (!response.ok) return;
         const text = await response.text();
-        if (text.length > 65536) return;
-        const rows = JSON.parse(text).voices;
-        if (Array.isArray(rows))
-          this.clips = rows
-            .slice(0, 200)
-            .filter(
-              (clip: Clip) =>
-                clip &&
-                Object.hasOwn(ROLE_BY_ID, clip.roleId) &&
-                ["zh", "ja"].includes(clip.language) &&
-                new RegExp(
-                  `^/audio/voices/${clip.language}/${clip.roleId}/(battle-[1-4]|select-[12])\\.mp3$`,
-                ).test(clip.src),
-            );
+        if (text.length > 131072) return;
+        this.clips = readVoiceCatalog(JSON.parse(text));
       })
       .catch(() => {});
     return this.loading;
@@ -164,7 +146,7 @@ export class RoleVoicePlayer {
         this.duck(false);
         next();
       };
-      audio.src = clip.src;
+      audio.src = assetUrl(clip.src);
       audio.volume = this.prefs().volume * this.prefs().voiceVolume;
       this.duck(true);
       void audio.play().catch(() => {

@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { assetUrl } from "../resource-media.ts";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type CSSProperties,
+} from "react";
 import { RESOURCE_NAMES } from "../../../../packages/rules/src/data.ts";
 import { gameAudio } from "../audio.ts";
 import { useQuickActivate } from "../useQuickActivate.ts";
@@ -7,11 +15,19 @@ import type {
   InfluencePlacement,
   LegalAction,
   PlayerView,
+  Resource,
 } from "../../../../packages/rules/src/types.ts";
-import { TablePiece } from "./TablePieces.tsx";
+import { influenceLook, TablePiece } from "./TablePieces.tsx";
 import { RouteOverlay } from "./MapRoutes.tsx";
+import { RemovalAlerts } from "./RemovalAlerts.tsx";
 import { ScoreTrack } from "./TableMotion.tsx";
 import { OriginiumFog } from "./OriginiumFog.tsx";
+import {
+  OripathyLockTip,
+  OripathyMapMarkers,
+  type LockTip,
+} from "./OripathyMapMarkers.tsx";
+import { REGION_COLORS, type RegionFocus } from "./RegionInfluence.tsx";
 import {
   useInfluenceDrag,
   useInfluenceTravel,
@@ -39,6 +55,9 @@ export function BoardMap({
   onCityKeyboard,
   onInfluenceDrop,
   onInfluenceKeyboard,
+  regionFocus = null,
+  resourceFocus = null,
+  quiet = false,
 }: {
   game: PlayerView;
   confirm: LegalAction | null;
@@ -55,12 +74,93 @@ export function BoardMap({
   onCityKeyboard: () => void;
   onInfluenceDrop: (move: InfluenceTransfer) => void;
   onInfluenceKeyboard: (from: string) => void;
+  /** A region, and a player's pieces in it, picked out from the region table. */
+  regionFocus?: RegionFocus | null;
+  /** A resource picked in your stock: light the sites you can harvest it from. */
+  resourceFocus?: Resource | null;
+  /** In a review: no note when the table changes. */
+  quiet?: boolean;
 }) {
   game = displayBoard(game);
   const me = game.players.find((p) => p.id === game.me);
   const quick = useQuickActivate();
   const decision = game.decision;
   const bounds = mapBounds(game);
+  const previousCities = useRef(
+    Object.fromEntries(game.players.map((p) => [p.id, p.city])),
+  );
+  const [lockTip, setLockTip] = useState<LockTip | null>(null);
+  const [landings, setLandings] = useState<
+    Record<
+      string,
+      { kind: "city-arrival" | "city-travel"; style?: CSSProperties }
+    >
+  >({});
+  const [released, setReleased] = useState<{
+    target: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!released) return;
+    const timer = window.setTimeout(() => setReleased(null), 1100);
+    return () => window.clearTimeout(timer);
+  }, [released]);
+  const cityLocations = game.players.map((p) => `${p.id}:${p.city}`).join("|");
+  useLayoutEffect(() => {
+    const previous = previousCities.current;
+    previousCities.current = Object.fromEntries(
+      game.players.map((p) => [p.id, p.city]),
+    );
+    if (me?.city === released?.target) setReleased(null);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const changes = Object.fromEntries(
+      game.players
+        .filter((p) => p.city && p.city !== previous[p.id])
+        .map((p) => {
+          const old = previous[p.id];
+          if (!old) return [p.id, { kind: "city-arrival" }] as const;
+          const end = siteLayout(game, p.city!);
+          const hand =
+            p.id === game.me && released?.target === p.city ? released : null;
+          const start = hand ?? siteLayout(game, old);
+          const road =
+            !hand &&
+            game.board.roads.find(
+              (r) => r.nodes.includes(old) && r.nodes.includes(p.city!),
+            );
+          const middle = road || {
+            x: (start.x + end.x) / 2,
+            y: (start.y + end.y) / 2,
+          };
+          return [
+            p.id,
+            {
+              kind: "city-travel",
+              style: {
+                "--depart-x": `${start.x - end.x}px`,
+                "--depart-y": `${start.y - end.y}px`,
+                // Quadratic control point puts the city over the road at half distance.
+                "--bend-x": `${2 * (middle.x - end.x) - (start.x - end.x) / 2}px`,
+                "--bend-y": `${2 * (middle.y - end.y) - (start.y - end.y) / 2}px`,
+                "--drive-tilt": start.x < end.x ? "-2deg" : "2deg",
+                "--drive-time": hand ? "300ms" : "720ms",
+              } as CSSProperties,
+            },
+          ] as const;
+        }),
+    );
+    if (Object.keys(changes).length)
+      setLandings((existing) => ({ ...existing, ...changes }));
+  }, [cityLocations]);
+  function clearLanding(playerId: string) {
+    setLandings((existing) => {
+      if (!(playerId in existing)) return existing;
+      const remaining = { ...existing };
+      delete remaining[playerId];
+      return remaining;
+    });
+  }
   const svgRef = useRef<SVGSVGElement>(null);
   const influence = useInfluenceDrag(
     game,
@@ -76,6 +176,8 @@ export function BoardMap({
     y: number;
     startX: number;
     startY: number;
+    gripX: number;
+    gripY: number;
     moved: boolean;
     target: string;
   } | null>(null);
@@ -131,6 +233,11 @@ export function BoardMap({
     if (e.currentTarget.hasPointerCapture(e.pointerId))
       e.currentTarget.releasePointerCapture(e.pointerId);
     if (drag.moved && dest) {
+      setReleased({
+        target: dest.target,
+        x: drag.x + drag.gripX,
+        y: drag.y + drag.gripY - 21,
+      });
       void gameAudio.play("select");
       onCityDrop(dest.target, dest.optionId);
     } else if (!drag.moved) onCityKeyboard();
@@ -154,6 +261,15 @@ export function BoardMap({
         }}
         role="group"
         aria-label="第 105 号拓荒区棋盘"
+        className={
+          [
+            regionFocus && "has-region-focus",
+            resourceFocus && "has-resource-focus",
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
+        data-region-focus={regionFocus?.region}
       >
         <OriginiumFog playerCount={game.players.length} round={game.round} />
         <RouteOverlay
@@ -181,6 +297,13 @@ export function BoardMap({
           const city = game.players.find((p) => p.city === site.id);
           const layout = siteLayout(game, site.id),
             frame = layout.frame;
+          const inFocus = regionFocus?.region === site.region;
+          // Harvest takes every site holding your influence or your city.
+          const harvestFocus =
+            !!resourceFocus &&
+            isNode &&
+            state.resource === resourceFocus &&
+            (state.slots.includes(game.me) || me?.city === site.id);
           const previewSlot =
             placement?.target === site.id
               ? /:(\d+)$/.exec(placement.optionId)?.[1]
@@ -189,9 +312,36 @@ export function BoardMap({
                 : undefined;
           return (
             <g key={site.id}>
+              {harvestFocus && (
+                <rect
+                  className="resource-focus-frame"
+                  pointerEvents="none"
+                  x={frame.x - 6}
+                  y={frame.y - 6}
+                  width={frame.w + 12}
+                  height={frame.h + 12}
+                  rx="8"
+                />
+              )}
+              {inFocus && (
+                <rect
+                  className="region-focus-frame"
+                  pointerEvents="none"
+                  x={frame.x - 5}
+                  y={frame.y - 5}
+                  width={frame.w + 10}
+                  height={frame.h + 10}
+                  rx="7"
+                  style={
+                    {
+                      "--region-color": REGION_COLORS[site.region],
+                    } as CSSProperties
+                  }
+                />
+              )}
               <rect
                 className={`board-hit ${actions.length || reachable || deployable || explorable ? "legal" : ""} ${explorable ? "explorable" : ""} ${deployable ? "deployable" : ""} ${drag?.target === site.id ? "drop-target" : ""} ${confirm?.target === site.id || target === site.id ? "selected" : ""}`}
-                x={frame.x}
+                x={frame.x - 1}
                 y={frame.y}
                 width={frame.w}
                 height={frame.h}
@@ -215,7 +365,9 @@ export function BoardMap({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    chooseSite(site.id);
+                    if (decision?.kind === "initial-node" && e.key === "Enter")
+                      quickSite(site.id);
+                    else chooseSite(site.id);
                   }
                 }}
               />
@@ -251,7 +403,9 @@ export function BoardMap({
                     stroke="#e3c890"
                   />
                   <image
-                    href={`/assets/table-resource-${state.resource}.webp`}
+                    href={assetUrl(
+                      `/assets/table-resource-${state.resource}.webp`,
+                    )}
                     x={layout.resource!.x + 3}
                     y={layout.resource!.y + 1}
                     width="35"
@@ -268,19 +422,33 @@ export function BoardMap({
               )}
               {state.slots.map((owner, i) => {
                 if (!owner) return null;
-                const p = game.players.find((p) => p.id === owner)!;
+                const look = influenceLook(
+                  game.players,
+                  owner,
+                  `${site.id}:${i}`,
+                );
+                const handle = influence.handle(`${site.id}:${i}`);
                 return (
                   <g
                     key={`${i}:${owner}`}
-                    className="map-piece"
-                    {...influence.handle(`${site.id}:${i}`)}
+                    {...handle}
+                    className={[
+                      "className" in handle
+                        ? handle.className
+                        : `map-piece ${travel.entering.includes(`${site.id}:${i}`) ? "influence-deposit" : ""}`,
+                      "influence-piece",
+                      inFocus && regionFocus?.playerId === owner
+                        ? "region-focus-piece"
+                        : "",
+                    ].join(" ")}
                     style={{
                       opacity: travel.arrival === `${site.id}:${i}` ? 0 : 1,
                     }}
                   >
                     <TablePiece
                       kind="influence"
-                      seat={p.seat}
+                      seat={look.seat}
+                      variant={look.variant}
                       x={influencePoint(game, `${site.id}:${i}`).x}
                       y={influencePoint(game, `${site.id}:${i}`).y}
                     />
@@ -300,18 +468,21 @@ export function BoardMap({
                 );
               })}
               {state.publicRoad && (
-                <g pointerEvents="none">
+                // Over the printed box, starting just right of the region
+                // triangle printed at its left end (which reaches further in
+                // on a two-slot box).
+                <g pointerEvents="none" className="public-road-tag">
                   <rect
-                    x={site.x - 27}
-                    y={site.y - 10}
-                    width="57"
-                    height="25"
+                    x={frame.x + (frame.w > 40 ? 3 : -1)}
+                    y={frame.y}
+                    width="42"
+                    height={frame.h}
                     fill="#222b2b"
                     stroke="#d2b25c"
                   />
                   <text
-                    x={site.x + 2}
-                    y={site.y + 7}
+                    x={frame.x + (frame.w > 40 ? 24 : 20)}
+                    y={frame.y + frame.h / 2 + 4}
                     className="board-resource"
                   >
                     公路 ▰
@@ -335,17 +506,24 @@ export function BoardMap({
             </g>
           );
         })}
+        <OripathyMapMarkers game={game} tip={lockTip} onTip={setLockTip} />
         {game.players
           .filter((p) => p.city)
           .map((p) => {
             const node = game.board.nodes.find((n) => n.id === p.city)!;
             const canDrag =
               p.id === game.me && destinations.length > 0 && !disabled;
+            const held =
+              p.id === game.me && released && released.target !== p.city
+                ? released
+                : null;
             return (
               <g
                 key={p.id}
-                className={`city-position ${canDrag ? "city-drag-handle" : ""} ${drag?.seat === p.seat ? "city-lifted" : ""}`}
-                style={{ transform: `translate(${node.x}px,${node.y + 12}px)` }}
+                className={`city-position ${regionFocus?.playerId === p.id && node.region === regionFocus.region ? "region-focus-piece" : ""} ${canDrag ? "city-drag-handle" : ""} ${drag?.moved && drag.seat === p.seat ? "city-lifted" : ""}`}
+                style={{
+                  transform: `translate(${held?.x ?? node.x}px,${(held?.y ?? node.y) + 12}px)`,
+                }}
                 data-player={p.id}
                 data-city={p.city}
                 role={canDrag ? "button" : undefined}
@@ -372,6 +550,8 @@ export function BoardMap({
                     y: point.y,
                     startX: point.x,
                     startY: point.y,
+                    gripX: node.x - point.x,
+                    gripY: node.y + 12 - point.y,
                     moved: false,
                     target: "",
                   });
@@ -381,7 +561,31 @@ export function BoardMap({
                   if (!canDrag) chooseSite(p.city!);
                 }}
               >
-                <TablePiece kind="city" seat={p.seat} />
+                <g
+                  key={p.city}
+                  className={landings[p.id]?.kind}
+                  style={landings[p.id]?.style}
+                  onAnimationEnd={(e) => {
+                    if (
+                      e.animationName === "city-touchdown" ||
+                      e.animationName === "city-travel-settle"
+                    )
+                      clearLanding(p.id);
+                  }}
+                >
+                  {landings[p.id] && (
+                    <g
+                      className="city-landing-dust"
+                      aria-hidden="true"
+                      pointerEvents="none"
+                    >
+                      <path d="m-25 8-8 1m-2-5-4-1m10 9-3 2m62-6 7 2m-4-6 5-1m-17 9 4 2" />
+                      <circle cx="-38" cy="10" r="1.1" />
+                      <circle cx="34" cy="13" r="1.4" />
+                    </g>
+                  )}
+                  <TablePiece kind="city" seat={p.seat} />
+                </g>
                 {canDrag && (
                   <rect
                     className="city-grab-area"
@@ -398,53 +602,67 @@ export function BoardMap({
         {!disabled &&
           !drag &&
           !influence.active &&
-          placements.map((choice) => {
-            const p = influencePoint(game, choice.optionId);
-            const picked = placement?.optionId === choice.optionId;
-            return (
-              <g
-                key={choice.optionId}
-                className={`deployment-slot ${picked ? "picked" : ""}`}
-                data-placement-slot={choice.optionId}
-                transform={`translate(${p.x},${p.y - 7})`}
-                role="button"
-                tabIndex={0}
-                aria-label={`在 ${choice.target} 空位 ${Number(choice.optionId.split(":").at(-1)) + 1} 放置影响力`}
-                aria-pressed={picked}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  if (!quick.quiet(choice.optionId) && event.detail < 2)
-                    choosePlacement(choice);
-                }}
-                onDoubleClick={(event) =>
-                  quick.double(choice.optionId, event, () =>
-                    quickPlacement(choice),
-                  )
-                }
-                onPointerUp={(event) =>
-                  quick.touch(choice.optionId, event, () =>
-                    quickPlacement(choice),
-                  )
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    choosePlacement(choice);
+          // Free slots on one site are interchangeable: offer the first.
+          placements
+            .filter(
+              (choice, i, all) =>
+                all.findIndex((c) => c.target === choice.target) === i,
+            )
+            .map((choice) => {
+              const p = influencePoint(game, choice.optionId);
+              const picked = placement?.optionId === choice.optionId;
+              return (
+                <g
+                  key={choice.optionId}
+                  className={`deployment-slot ${picked ? "picked" : ""}`}
+                  data-placement-slot={choice.optionId}
+                  transform={`translate(${p.x},${p.y - 7})`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`在 ${choice.target} 放置影响力`}
+                  aria-pressed={picked}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    if (!quick.quiet(choice.optionId) && event.detail < 2)
+                      choosePlacement(choice);
+                  }}
+                  onDoubleClick={(event) =>
+                    quick.double(choice.optionId, event, () =>
+                      quickPlacement(choice),
+                    )
                   }
-                }}
-              >
-                <circle r="10" />
-                {!picked && <path d="M-4 0H4 M0-4V4" />}
-              </g>
-            );
-          })}
-        {drag && (
+                  onPointerUp={(event) =>
+                    quick.touch(choice.optionId, event, () =>
+                      quickPlacement(choice),
+                    )
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      choosePlacement(choice);
+                    }
+                  }}
+                >
+                  <circle r="10" />
+                  {!picked && <path d="M-4 0H4 M0-4V4" />}
+                </g>
+              );
+            })}
+        {drag?.moved && (
           <g className="drag-city" pointerEvents="none">
+            <ellipse
+              cx={drag.x + drag.gripX}
+              cy={drag.y + drag.gripY + 3}
+              rx="29"
+              ry="11"
+              fill="#231e18"
+              opacity=".3"
+            />
             <TablePiece
               kind="city"
               seat={drag.seat}
-              x={drag.x}
-              y={drag.y - 9}
+              x={drag.x + drag.gripX}
+              y={drag.y + drag.gripY - 9}
             />
             <text x={drag.x} y={drag.y - 62} textAnchor="middle">
               {drag.target
@@ -455,8 +673,10 @@ export function BoardMap({
         )}
         {influence.overlay}
         {travel.overlay}
+        <RemovalAlerts game={game} quiet={quiet} />
         <ScoreTrack game={game} bounds={bounds} />
       </svg>
+      <OripathyLockTip game={game} tip={lockTip} />
     </>
   );
 }

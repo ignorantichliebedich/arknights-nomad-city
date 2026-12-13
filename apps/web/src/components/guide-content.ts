@@ -1,4 +1,5 @@
 import {
+  ENTERPRISES,
   ENTERPRISE_IMAGES,
   ENTERPRISE_NAMES,
   ENTERPRISE_TEXT,
@@ -6,6 +7,14 @@ import {
   ROLES,
   facilityText,
 } from "../../../../packages/rules/src/data.ts";
+import {
+  ORIPATHY_ENTERPRISE_TEXT,
+  oripathyEnterpriseImage,
+} from "../../../../packages/rules/src/oripathy-data.ts";
+
+/** 感染者 enterprises use their own board; base ones keep the base board. */
+const baseCompany = (id: string) =>
+  (ENTERPRISES as readonly string[]).includes(id);
 
 export type GuideTopic = {
   id: string;
@@ -16,6 +25,13 @@ export type GuideTopic = {
   image?: string;
 };
 export const GUIDE_FEATURES: GuideTopic[] = [
+  {
+    id: "matchmaking",
+    title: "匹配同行者与公开房间",
+    category: "操作",
+    keywords: "匹配 大厅 找房间 招募 二人 三人 四人 人数 离座",
+    text: "创房许可下方可进入“匹配同行者”或“找房间”。选择本体、企业扩展、感染者常规或企业家抉择，人数默认不限，也可指定二、三、四人局。相容队列凑齐时自动建房；不足时会补入同玩法、同人数或人数不限的公开房间。\n房主主动开启“公开招募”后，在线待开局房间才在大厅展示。人数不限的公开房间可由指定人数的匹配确定局制；修改局制会重置准备。匹配支持取消和刷新恢复。开局前点击“离开席位”可释放席位，房主离座时转交其余玩家；返回上一级继续保留席位。",
+  },
   {
     id: "join",
     title: "邀请朋友与进入房间",
@@ -52,11 +68,18 @@ export const GUIDE_FEATURES: GuideTopic[] = [
     text: "点击顶部“实操练习”，或在新手教程中点击“进入实操教程”，使用正式棋桌亲自练习。七课分别学习盖放、部署、城市移动、探索、建设、角色策略和并行采集。\n每课准备独立场景，操作按正式规则结算。本机保存进度，支持重练与刷新继续；“退出练习”返回原页面，联机房间状态保持原样。",
   },
   {
+    id: "save-end",
+    title: "存档、读取与结束游戏",
+    category: "操作",
+    keywords: "存档 保存 读取 结束 终止 退出 存档位",
+    text: "对局中顶部的「存档」打开存档界面：12 个存档位，「保存」把当前进度存入下一个空位，房内所有玩家共享。房主可以读取任一存档，房主或保存者可以删除。\n房主点「结束游戏」时会先问是否保存：选「是」进入存档界面，保存后再点「结束游戏」；选「否」直接结束。房里有其他玩家在线时，结束和对局中读取存档都要他们同意。结束后所有人不能再行动，房主读取存档即可继续。",
+  },
+  {
     id: "deploy",
     title: "直接点击地图放置影响力",
     category: "操作",
     keywords: "部署 空位 高亮 主要行动 标记 取消",
-    text: "主要行动可用时，地图会高亮可放置影响力的位置。直接点击高亮处，查看棋子预览，再按企业家立绘上方的“确认放置”。同一地点有多个空格时，可以切换空位。\n点击其他地点改选，按“取消放置”或 Escape 撤回；确认前不消耗主要行动或标记。原来的“行动 → 部署”入口仍然可用。",
+    text: "主要行动可用时，地图会高亮可放置影响力的位置。直接点击高亮处，查看棋子预览，再按企业家立绘上方的“确认放置”。同一地点的空格没有区别，点地点即放在第一个空格。只剩一个地点可放时（例如城市移动后的出发点、卡牌让你在航道放置），直接自动落子，不再询问。\n点击其他地点改选，按“取消放置”或 Escape 撤回；确认前不消耗主要行动或标记。原来的“行动 → 部署”入口仍然可用。",
   },
   {
     id: "move",
@@ -106,7 +129,7 @@ export const GUIDE_FEATURES: GuideTopic[] = [
     title: "地图视野与快捷操作",
     category: "操作",
     keywords: "放大 缩小 全屏 拖动 复位 键盘 Escape",
-    text: "地图旁可调整 100%–300% 缩放。放大后拖动空白处，或使用滚动条移动视野；“复位”回到完整棋盘，“全屏棋桌”进入全屏。\nTab 切换控件，Enter 或空格激活按钮。手牌支持左右方向键、Home、End；Escape 收起预览或逐层关闭弹窗。地图上沿的回合与终局提示可悬停展开、点击固定。",
+    text: "桌面端可在地图旁调整 100%–300% 缩放，放大后拖动空白处或使用滚动条移动视野；“复位”回到完整棋盘。手机横屏优先，地图固定完整显示，不需要缩放或拖动镜头；拓荒许可约占半屏，许可、长说明、配件和日志的内容区可上下滑动，长说明也可通过上一页／下一页查看。顶部“全屏”会尝试申请横屏，不支持方向锁时请横放手机。\nTab 切换控件，Enter 或空格激活按钮。手牌支持左右方向键、Home、End；Escape 收起预览或逐层关闭弹窗。桌面地图上沿提示可悬停展开、点击固定；手机点击回合与终局计分查看。",
   },
   {
     id: "score",
@@ -147,9 +170,22 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     title: ENTERPRISE_NAMES[id],
     category: "企业",
     keywords: "合作 等级 奖励",
-    text: ENTERPRISE_TEXT[id],
+    text: baseCompany(id)
+      ? ENTERPRISE_TEXT[id]
+      : (ORIPATHY_ENTERPRISE_TEXT[id] ?? ENTERPRISE_TEXT[id]),
     image: ENTERPRISE_IMAGES[id],
   })),
+  // A base enterprise the 感染者 expansion replaces with a board of its own.
+  ...Object.keys(ORIPATHY_ENTERPRISE_TEXT)
+    .filter(baseCompany)
+    .map((id) => ({
+      id: `company-oripathy:${id}`,
+      title: `${ENTERPRISE_NAMES[id]}（感染者）`,
+      category: "企业",
+      keywords: "合作 等级 奖励 感染者 替换",
+      text: `加入感染者扩展后改用这块企业板。\n${ORIPATHY_ENTERPRISE_TEXT[id]}`,
+      image: oripathyEnterpriseImage(id) ?? ENTERPRISE_IMAGES[id],
+    })),
 ];
 
 export const LESSONS = [

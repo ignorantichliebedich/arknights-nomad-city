@@ -1,4 +1,6 @@
+import { assetUrl } from "../resource-media.ts";
 import type { CSSProperties } from "react";
+import { oripathyEnterpriseImage } from "../../../../packages/rules/src/oripathy-data.ts";
 import {
   ENTERPRISE_IMAGES,
   ENTERPRISE_NAMES,
@@ -22,11 +24,15 @@ const profiles: Record<string, string> = {
   mama: "金券与分数的交换",
   blacksteel: "影响力部署 · 战术调度",
   rim: "资源采集 · 据点争夺",
+  stonehoove: "中立安保 · 终身合约",
+  maylander: "授勋奖励 · 拓荒保障",
 };
 
 export function enterpriseForImage(image?: string) {
   return Object.keys(ENTERPRISE_IMAGES).find(
-    (id) => ENTERPRISE_IMAGES[id] === image,
+    (id) =>
+      ENTERPRISE_IMAGES[id] === image ||
+      (oripathyEnterpriseImage(id) === image && !!image),
   );
 }
 
@@ -74,15 +80,38 @@ export function EnterpriseChoices({
           .map(({ action, option, company }) => {
             const id = company!;
             const picked = action.id === selected?.id;
-            const levels = enterpriseLevels(id, game.activeLab ?? null);
+            const levels = enterpriseLevels(
+              id,
+              game.activeLab ?? null,
+              !!game.oripathy,
+            );
             const current = me.enterprise[id] ?? 0;
             // Upgrades and individual triggers must keep their exact level visible.
-            const targetLevel = /(?:→\s*| · )([1-5])(?: 级)?$/.exec(
-              option!.label,
-            )?.[1];
+            const targetLevel =
+              game.decision?.kind === "company-draft"
+                ? 1
+                : Number(
+                    /(?:→\s*| · )([1-5])(?: 级)?(?:：|$)/.exec(
+                      option!.label,
+                    )?.[1],
+                  );
+            // 「雷姆必拓 · 4 级：可失去 1 分…」 already names the level and what
+            // it does: that is the card's message, nothing else is needed.
+            const effect = /^.+? · ([1-5]) 级：(.+)$/.exec(option!.label);
+            const effectLevel = effect
+              ? levels.find((level) => level.level === Number(effect[1]))
+              : undefined;
+            const kindName = (kind?: string) =>
+              kind === "reward"
+                ? "升级奖励"
+                : kind === "lab"
+                  ? "科室奖励"
+                  : kind === "empty"
+                    ? "合作等级"
+                    : "企业特效";
             const feature =
               (targetLevel
-                ? levels.find((level) => level.level === Number(targetLevel))
+                ? levels.find((level) => level.level === targetLevel)
                 : undefined) ??
               [...levels]
                 .reverse()
@@ -107,7 +136,7 @@ export function EnterpriseChoices({
                 >
                   <span className="enterprise-offer-art" aria-hidden="true">
                     <img
-                      src={highResolutionArt(ENTERPRISE_IMAGES[id])}
+                      src={assetUrl(highResolutionArt(option!.image!))}
                       alt=""
                       draggable={false}
                     />
@@ -119,35 +148,41 @@ export function EnterpriseChoices({
                         className="enterprise-offer-check"
                         aria-hidden="true"
                       >
-                        {picked ? "✓" : "+"}
+                        {picked ? "已选" : ""}
                       </span>
                     </span>
                     <span className="enterprise-offer-profile">
                       {profiles[id]}
                     </span>
-                    {option!.label !== ENTERPRISE_NAMES[id] && (
-                      <span className="enterprise-offer-action">
-                        {option!.label.replace(
-                          `${ENTERPRISE_NAMES[id]} · `,
-                          "合作 · ",
-                        )}
+                    {effect ? (
+                      <span className="enterprise-offer-effect">
+                        <span className="enterprise-offer-effect-level">
+                          合作 {effect[1]} 级 · {kindName(effectLevel?.kind)}
+                        </span>
+                        <span className="enterprise-offer-effect-text">
+                          <EnterpriseRuleText text={effect[2]} />
+                        </span>
+                      </span>
+                    ) : (
+                      option!.label !== ENTERPRISE_NAMES[id] && (
+                        <span className="enterprise-offer-action">
+                          {option!.label.replace(
+                            `${ENTERPRISE_NAMES[id]} · `,
+                            "合作 · ",
+                          )}
+                        </span>
+                      )
+                    )}
+                    {!effect && (
+                      <span className="enterprise-offer-feature">
+                        <span className="enterprise-offer-level">
+                          {feature.level} 级 · {kindName(feature.kind)}
+                        </span>
+                        <span>
+                          <EnterpriseRuleText text={feature.text} />
+                        </span>
                       </span>
                     )}
-                    <span className="enterprise-offer-feature">
-                      <span className="enterprise-offer-level">
-                        {feature.level} 级 ·{" "}
-                        {feature.kind === "reward"
-                          ? "升级奖励"
-                          : feature.kind === "lab"
-                            ? "科室奖励"
-                            : feature.kind === "empty"
-                              ? "合作等级"
-                              : "企业特效"}
-                      </span>
-                      <span>
-                        <EnterpriseRuleText text={feature.text} />
-                      </span>
-                    </span>
                   </span>
                 </button>
                 <button
@@ -196,7 +231,11 @@ export function EnterpriseChoices({
             <span>已选中 · 确认后生效</span>
           </div>
           <ol>
-            {enterpriseLevels(selectedCompany, game.activeLab ?? null)
+            {enterpriseLevels(
+              selectedCompany,
+              game.activeLab ?? null,
+              !!game.oripathy,
+            )
               .filter((level) => level.level > 0)
               .reverse()
               .map((level) => (

@@ -8,6 +8,7 @@ import {
 } from "../../packages/rules/src/engine.ts";
 import type { RoomView } from "../../apps/web/src/network.ts";
 import { ROLE_BY_ID } from "../../packages/rules/src/data.ts";
+import { observeSocket } from "./fixtures/state-observer.ts";
 test.beforeEach(() => test.setTimeout(90000));
 
 import { clickRoomButton, roomRequest } from "./fixtures/rooms.ts";
@@ -38,6 +39,10 @@ test("秘密企业选择可以先查看完整效果，预览不提交行动", as
     .locator(".room-toolbar")
     .getAttribute("data-revision");
   await expect(page.locator(".enterprise-offer")).toHaveCount(4);
+  for (const level of await page
+    .locator(".enterprise-offer-level")
+    .allTextContents())
+    expect(level).toMatch(/^1 级/);
   const brand = page.locator(".enterprise-offer-art").first();
   await expect(brand.locator("img")).toHaveJSProperty("naturalWidth", 650);
   expect(
@@ -137,6 +142,12 @@ test("持续角色、暂存设施和可用标记在刷新后可见，城市展�
       { roleId: "mudrock", markers: 0, stash: [] },
     ];
     host.removed.push("w");
+    // Declared twice: the pattern says who and how often.
+    host.claims = [0, 1].map(() => ({
+      patternId: game.patterns[0],
+      cooldown: 0,
+      uses: -1,
+    }));
     hiddenRoleNames = host.privateRemoved.map((id) => ROLE_BY_ID[id].name);
     game.operativeDeck = game.operativeDeck.filter(
       (role) => role !== "w" && !host.persistent.some((p) => p.roleId === role),
@@ -153,8 +164,34 @@ test("持续角色、暂存设施和可用标记在刷新后可见，城市展�
   await page
     .getByRole("button", { name: "设施供应与城市样式", exact: true })
     .click();
-  await expect(page.locator(".supply-cards .supply-card")).toHaveCount(6);
-  await page.keyboard.press("Escape");
+  // The two facilities 可露希尔 holds are offered after the public six.
+  await expect(page.locator(".supply-cards .supply-card")).toHaveCount(8);
+  await expect(page.locator(".supply-held-tag")).toHaveText([
+    "可露希尔暂存 · 只有你能建",
+    "可露希尔暂存 · 只有你能建",
+  ]);
+  const declared = page.locator(".supply-patterns article").first();
+  await expect(declared.locator(".pattern-declarers li")).toHaveCount(1);
+  await expect(declared.locator(".pattern-declarers li")).toContainText(
+    "你宣告 2 次",
+  );
+  await expect(
+    page
+      .locator(".supply-patterns article")
+      .nth(1)
+      .locator(".pattern-declarers"),
+  ).toHaveText("尚无人宣告");
+  await page.locator(".supply-patterns").screenshot({
+    path: `test-results/${info.project.name}-pattern-declarers.png`,
+  });
+  await page
+    .locator(".supply-card")
+    .last()
+    .screenshot({
+      path: `test-results/${info.project.name}-supply-held.png`,
+    });
+  await page.getByRole("button", { name: "返回上一级" }).click();
+  await expect(page.locator(".supply-cards")).toHaveCount(0);
   await expect(page.locator(".player-row").first()).toContainText(
     `可用标记 ${markers}`,
   );
@@ -203,6 +240,32 @@ test("持续角色、暂存设施和可用标记在刷新后可见，城市展�
     path: `test-results/${info.project.name}-persistent.png`,
     fullPage: true,
   });
+  // A second Esc in a row without a click is ignored by the browser, so the
+  // city may still be open: close it by its button.
+  const city = page.locator("dialog.city-window[open]");
+  if (await city.count())
+    await city.getByRole("button", { name: "关闭弹窗" }).click();
+  await expect(page.locator("dialog.modal[open]")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "设施供应与城市样式", exact: true })
+    .click();
+  // Building one of them: the picker says where the card comes from.
+  await page
+    .locator(".supply-card")
+    .last()
+    .getByRole("button", { name: "筹建这座设施 →" })
+    .click();
+  await page.getByRole("button", { name: "执行行动 →" }).click();
+  await expect(page.locator(".build-card .supply-held-tag").first()).toHaveText(
+    "可露希尔暂存",
+  );
+  await expect(page.locator(".build-card .supply-held-tag")).toHaveCount(2);
+  await page
+    .locator(".build-cards")
+    .first()
+    .screenshot({
+      path: `test-results/${info.project.name}-build-held.png`,
+    });
 });
 test("入口、两人房间、真实棋盘、准备开局、秘密选牌和刷新恢复", async ({
   browser,
@@ -267,7 +330,7 @@ test("入口、两人房间、真实棋盘、准备开局、秘密选牌和刷�
         await canAct.click();
       const choice = tab
         .locator(
-          ".action-list .action-button, .hand-card.playable, .event-window .event-option",
+          ".action-list .action-button, .facility-choice > button:first-child, .hand-card.playable, .event-window .event-option",
         )
         .first();
       if ((await choice.isVisible()) && (await choice.isEnabled())) {
@@ -306,26 +369,34 @@ test("入口、两人房间、真实棋盘、准备开局、秘密选牌和刷�
     path: `test-results/${info.project.name}-game.png`,
     fullPage: true,
   });
-  await page.locator(".deployment-slot").first().click();
-  await expect(page.locator(".placement-panel")).toBeVisible();
-  await page
+  // The first player is drawn at random: play on from whoever starts.
+  const startsHere = async (tab: typeof page) =>
+    (await tab.locator(".map-prompt").count()) > 0 &&
+    !(await tab.locator(".map-prompt.is-waiting").count());
+  await expect
+    .poll(async () => (await startsHere(page)) || (await startsHere(friend)))
+    .toBe(true);
+  const actor = (await startsHere(page)) ? page : friend;
+  await actor.locator(".deployment-slot").first().click();
+  await expect(actor.locator(".placement-panel")).toBeVisible();
+  await actor
     .getByRole("button", { name: /^确认放置/ })
     .click({ timeout: 10000 });
-  await page.getByRole("button", { name: "进行行动", exact: true }).click();
+  await actor.getByRole("button", { name: "进行行动", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "结束本轮行动" }),
+    actor.getByRole("button", { name: "结束本轮行动" }),
   ).toBeVisible();
-  await page.reload();
-  await page.getByRole("button", { name: "进行行动", exact: true }).click();
+  await actor.reload();
+  await actor.getByRole("button", { name: "进行行动", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "结束本轮行动" }),
+    actor.getByRole("button", { name: "结束本轮行动" }),
   ).toBeVisible();
-  await expect(page.locator(".connection")).toContainText("已连接");
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: /^角色手牌 / }).click();
-  await expect(page.locator(".hand-card img").first()).toBeVisible();
+  await expect(actor.locator(".connection")).toContainText("已连接");
+  await actor.keyboard.press("Escape");
+  await actor.getByRole("button", { name: /^角色手牌 / }).click();
+  await expect(actor.locator(".hand-card img").first()).toBeVisible();
   expect(
-    await page
+    await actor
       .locator(".hand-card img")
       .evaluateAll((imgs) =>
         imgs.every(
@@ -335,8 +406,8 @@ test("入口、两人房间、真实棋盘、准备开局、秘密选牌和刷�
         ),
       ),
   ).toBe(true);
-  await expect(page.locator("body")).not.toHaveJSProperty("scrollWidth", 0);
-  const overflow = await page.evaluate(
+  await expect(actor.locator("body")).not.toHaveJSProperty("scrollWidth", 0);
+  const overflow = await actor.evaluate(
     () => document.documentElement.scrollWidth > innerWidth,
   );
   expect(overflow).toBe(false);
@@ -361,21 +432,6 @@ test("两个独立浏览器完成八回合，所有席位都能查看最终得�
   page,
 }) => {
   test.setTimeout(90000);
-  function observeSocket() {
-    const NativeSocket = window.WebSocket;
-    class ObservedSocket extends NativeSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        (window as any).__gameSocket = this;
-        this.addEventListener("message", (event) => {
-          const message = JSON.parse(event.data);
-          if (message.type === "state")
-            (window as any).__gameRoom = message.room;
-        });
-      }
-    }
-    window.WebSocket = ObservedSocket;
-  }
   await page.addInitScript(observeSocket);
   await page.goto("/");
   await openHomeLobby(page);
@@ -440,10 +496,13 @@ test("两个独立浏览器完成八回合，所有席位都能查看最终得�
               ws.removeEventListener("message", receive);
               reject(new Error(message.message));
             }
-            if (message.type === "state" && message.room.revision > revision) {
+            if (
+              (message.type === "state" || message.type === "state-delta") &&
+              (window as any).__gameRoom.revision > revision
+            ) {
               clearTimeout(timer);
               ws.removeEventListener("message", receive);
-              resolve(message.room);
+              resolve((window as any).__gameRoom);
             }
           }
           ws.addEventListener("message", receive);
