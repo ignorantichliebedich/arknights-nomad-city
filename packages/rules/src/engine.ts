@@ -34,6 +34,7 @@ import { ownedSlotText, slotText } from "./slot-label.ts";
 import { uniqueConflict } from "./unique.ts";
 import { specialLabel } from "./special-label.ts";
 import { noteRoleHits, roleHitMarks } from "./role-hits.ts";
+import { rollbackAfter, rolledBack } from "./rollback.ts";
 import {
   allBuilt,
   dilemmaDescription,
@@ -263,8 +264,9 @@ function removeInfluence(
   if (p.oripathy?.entrepreneur === "agnes" && hasDilemma(p, 3, "A"))
     steps.push(task("o:commands", owner, { count: 1 }));
   if (actor) steps.push(...fanReactions(s, actor, { kind: "removed" }));
-  if (actor && !gang)
-    steps.push(...expertStep(player(s, actor), "removed", { owner }));
+  // Gang pieces still go home; the hook decides whether to take a normal one.
+  if (actor)
+    steps.push(...expertStep(player(s, actor), "removed", { owner, gang }));
   return steps;
 }
 function paymentOptions(
@@ -4769,6 +4771,13 @@ function convertible(s: GameState, p: Player) {
   return options;
 }
 export function getLegalActions(s: GameState, id: string): LegalAction[] {
+  return legalActions(s, id, false);
+}
+function legalActions(
+  s: GameState,
+  id: string,
+  legacyConversion: boolean,
+): LegalAction[] {
   s = withParallelPhase(s);
   const p = player(s, id);
   const decision = currentDecision(
@@ -4821,7 +4830,8 @@ export function getLegalActions(s: GameState, id: string): LegalAction[] {
     }
   }
   const conversion = fanExpert(p.oripathy?.entrepreneur)?.convertSpecial?.(p);
-  if (conversion && convertible(s, p).length) {
+  const conversions = conversion ? convertible(s, p) : [];
+  if (conversion && conversions.length) {
     if (conversion.forced)
       for (let i = actions.length - 1; i >= 0; i--) {
         const a = actions[i];
@@ -4831,12 +4841,26 @@ export function getLegalActions(s: GameState, id: string): LegalAction[] {
         )
           actions.splice(i, 1);
       }
-    actions.push({
-      id: "expert:convert-special",
-      label: conversion.label,
-      group: "quick",
-      command: { type: "ability", action: "convert-special" },
-    });
+    if (conversion.forced && !legacyConversion) {
+      for (const o of conversions)
+        actions.push({
+          id: `quick-special:${o.id}`,
+          label: o.label,
+          quickBadge: conversion.badge,
+          group: "quick",
+          command: {
+            type: "ability",
+            action: "convert-special",
+            optionId: o.id,
+          },
+        });
+    } else
+      actions.push({
+        id: "expert:convert-special",
+        label: conversion.label,
+        group: "quick",
+        command: { type: "ability", action: "convert-special" },
+      });
   }
   // Strategy and tactic in a row may come from more than one source; when
   // they overlap, say which, and which of them is spent by using it.
@@ -4974,6 +4998,10 @@ export function getLegalActions(s: GameState, id: string): LegalAction[] {
     });
   return actions;
 }
+/** The kept table is shared between states, never copied with them. */
+function withoutRollback({ rollback: _, ...state }: GameState): GameState {
+  return state;
+}
 export function applyCommand(
   original: GameState,
   id: string,
@@ -4985,6 +5013,19 @@ export function applyCommand(
     command !== null && typeof command === "object" && !Array.isArray(command),
     "行动指令格式无效",
   );
+  if (command.type === "undo") {
+    ensure(Object.keys(command).length === 1, "行动指令格式无效");
+    ensure(
+      original.rollback?.actor === id,
+      "这一步已经支付或结算，不能返回行动选择",
+    );
+    const s = rolledBack(original);
+    const text = `撤回「${original.rollback.label}」，重新选择行动`;
+    const last = s.log.at(-1);
+    if (last?.actor !== id || last.text !== text) log(s, id, text);
+    s.revision++;
+    return s;
+  }
   if (command.type === "choose-many") {
     const batch = batchChoice(original, id);
     ensure(batch, "此选择不能批量提交");
@@ -5009,7 +5050,7 @@ export function applyCommand(
         "所选项目或数量不可用",
       );
     if (batch.exchange) {
-      const s = structuredClone(original);
+      const s = structuredClone(withoutRollback(original));
       const { step } = s.decision!.exchange!;
       s.decision = null;
       prepend(s, [{ ...step, data: { ...step.data, ids: [...ids] } }]);
@@ -5041,7 +5082,14 @@ export function applyCommand(
     next.revision = original.revision + 1;
     return next;
   }
-  const legal = getLegalActions(original, id);
+  // Old replays open a separate choice before selecting a forced conversion.
+  const legal = legalActions(
+    original,
+    id,
+    command.type === "ability" &&
+      command.action === "convert-special" &&
+      command.optionId === undefined,
+  );
   const legalAction = legal.find(({ command: expected }) => {
     const keys = Object.keys(expected) as (keyof Command)[];
     return (
@@ -5054,7 +5102,7 @@ export function applyCommand(
     );
   });
   ensure(legalAction, "此操作在当前阶段不可执行");
-  const s = structuredClone(original);
+  const s = structuredClone(withoutRollback(original));
   const p = player(s, id);
   const quickReactions =
     legalAction.group === "quick" && !command.action?.startsWith("guest:")
@@ -5180,13 +5228,22 @@ export function applyCommand(
       prepend(s, expertStep(owner, "guest", { actor: id }));
     } else if (command.action === "convert-special") {
       const options = convertible(s, p);
-      decide(
-        s,
-        id,
-        "选择作为快速行动执行的特殊行动",
-        options,
-        "convert-special",
-      );
+      if (command.optionId !== undefined) {
+        const selected = options.find((o) => o.id === command.optionId)!;
+        log(
+          s,
+          id,
+          `${legalAction.quickBadge ?? "快速行动"} · ${selected.label}`,
+        );
+        prepend(s, selected.steps);
+      } else
+        decide(
+          s,
+          id,
+          "选择作为快速行动执行的特殊行动",
+          options,
+          "convert-special",
+        );
     } else if (command.action === "award:1184") {
       s.cause = { actor: id, text: "授勋 · 触发企业特效" };
       prepend(s, [task("o:award-use", id)]);
@@ -5257,6 +5314,14 @@ export function applyCommand(
   advance(s);
   const result = withParallelPhase(s);
   result.revision++;
+  const back = rollbackAfter(
+    original,
+    result,
+    id,
+    command,
+    legalAction.label.split(" · ")[0],
+  );
+  if (back) result.rollback = back;
   return result;
 }
 /** How one resource turns into points at the end of the game. */
@@ -5546,7 +5611,7 @@ export function projectView(
     parallel,
     players,
     ...publicState
-  } = structuredClone(s);
+  } = structuredClone(withoutRollback(s));
   const decision = currentDecision(
     s,
     parallel ? parallel.players[id].decision : representativeDecision,
@@ -5563,6 +5628,10 @@ export function projectView(
   }
   return {
     ...publicState,
+    undo:
+      !historical && s.rollback?.actor === id
+        ? { label: s.rollback.label }
+        : null,
     ...(companyDecks
       ? {
           companyStocks: Object.fromEntries(

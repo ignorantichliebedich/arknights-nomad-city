@@ -1,3 +1,4 @@
+import type { Rollback } from "./rollback.ts";
 export type Resource = "rock" | "ore" | "iron" | "prime" | "cash" | "score";
 export type Wallet = Record<Resource, number>;
 export type Reward = Partial<Wallet>;
@@ -115,6 +116,9 @@ export type PatternClaim = {
   cells?: (string | number)[];
 };
 export type Persistent = {
+  /** Public source of this stay, cleared when the role leaves play. */
+  sourceLabel?: string;
+  sourceShort?: string;
   usedRound?: number;
   roleId: string;
   markers: number;
@@ -333,6 +337,8 @@ export type GameState = {
   log: GameEvent[];
   /** Each player's balance at the last public log entry that recorded it. */
   logWallets?: Record<string, Wallet>;
+  /** The way back out of the action now being chosen; never shown to players. */
+  rollback?: Rollback;
   firstOverride: number | null;
   finalScores: ScoreLine[];
   winners: string[];
@@ -346,7 +352,9 @@ export type Command = {
     | "declare"
     | "special"
     | "ability"
-    | "end";
+    | "end"
+    /** Step back out of an unfinished action (see rollback.ts). */
+    | "undo";
   optionId?: string;
   optionIds?: string[];
   action?: string;
@@ -354,6 +362,7 @@ export type Command = {
   patternId?: string;
 };
 export type LegalAction = {
+  quickBadge?: string;
   id: string;
   label: string;
   group: string;
@@ -432,7 +441,10 @@ export type PlayerView = Omit<
   | "operativeDeck"
   | "players"
   | "parallel"
+  | "rollback"
 > & {
+  /** The action this player may still step back out of. */
+  undo?: { label: string } | null;
   companyStocks?: Record<string, Record<number, number>>;
   parallel?: {
     id: string;
