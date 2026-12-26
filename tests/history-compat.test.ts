@@ -1,3 +1,4 @@
+import { chooseBotCommand } from "../packages/rules/src/bot.ts";
 import { describe, expect, it } from "vitest";
 import {
   commandRow,
@@ -61,7 +62,7 @@ it("v0.29 历史保留 5B 的旧扣费，当前记录按一指令回放", () => 
       cmd,
     );
     const row = commandRow(after, "a", cmd);
-    if (legacy) row.body = row.body.replace('"v0.33.2-fan"', '"v0.29"');
+    if (legacy) row.body = row.body.replace('"v0.34-settle"', '"v0.29"');
     const result = rebuild(
       numbered([snapshotRow("start", start), row]),
       after,
@@ -203,7 +204,7 @@ it("复盘 v0.25.1 的指挥中枢行动，并沿原时间线接续新版指令"
     body: JSON.stringify({ playerId: "a", engine: "v0.25", command }),
   });
   const currentRow = commandRow(current, "a", pick);
-  expect(JSON.parse(currentRow.body).engine).toBe("v0.33.2-fan");
+  expect(JSON.parse(currentRow.body).engine).toBe("v0.34-settle");
   const rows = numbered([
     snapshotRow("start", start),
     row25(old, special),
@@ -530,6 +531,85 @@ it("赫德雷修正前录下的对局按当时的效果重放，之后按新的"
     ).toEqual(after);
 });
 
+it("被移除的标记先选去处：之前录下的对局按当时的顺序重放，之后按新的", () => {
+  const start = createGame(seats, {
+    seed: 7,
+    expansion: true,
+    oripathy: true,
+    expert: true,
+  });
+  const p = start.players[0];
+  const road = start.board.roads.find(
+    (r) => start.sites[r.id].slots.length > 1,
+  )!.id;
+  start.phase = "actions";
+  start.queue = [];
+  p.city = null;
+  p.oripathy!.entrepreneur = "agnes";
+  p.oripathy!.dilemmas = [{ round: 3, side: "A", used: false, marker: false }];
+  p.persistent = [{ roleId: "dorothy", markers: 0, stash: [] }];
+  start.sites[road].slots = ["a", "a"];
+  start.decision = null;
+  p.tokenLimit -= projectView(start, "a").players[0].availableMarkers;
+  start.decision = {
+    playerId: "a",
+    title: "测试",
+    kind: "fixture",
+    options: [
+      {
+        id: "go",
+        label: "结算",
+        steps: [
+          {
+            kind: "public-road-at",
+            actor: "a",
+            data: { road, noCompensation: true },
+          },
+        ],
+      },
+    ],
+  };
+  const go: Command = { type: "choose", optionId: "go" },
+    keep: Command = { type: "choose", optionId: "yes" };
+  const play = (legacy: boolean) => {
+    const states = [go, keep].reduce<GameState[]>(
+      (all, command) => {
+        const { legacySettle: _, ...next } = applyCommand(
+          { ...all.at(-1)!, ...(legacy ? { legacySettle: true } : {}) },
+          "a",
+          command,
+        );
+        return [...all, next];
+      },
+      [start],
+    );
+    return states.slice(1);
+  };
+  const [then, now] = [play(true), play(false)];
+  expect(then[1].decision!.kind).toBe("o:commands");
+  expect(now[1].decision!.kind).toBe("capture");
+  for (const [engine, states] of [
+    ["v0.29", then],
+    ["v0.33-fan", then],
+    ["v0.33.2-fan", then],
+    ["v0.34-settle", now],
+  ] as const)
+    expect(
+      rebuild(
+        numbered([
+          snapshotRow("start", start),
+          ...[go, keep].map((command, i) => ({
+            kind: "command" as const,
+            logLength: states[i].log.length,
+            body: JSON.stringify({ playerId: "a", engine, command }),
+          })),
+        ]),
+        states[1],
+        states[1].log.length,
+      ),
+    ).toEqual(states[1]);
+});
+
 it("两条线都写过的 v0.32.1 各按当时的规则复盘，改过的说明仍显示原文", () => {
   const start = createGame(seats, { seed: 7, oripathy: true });
   start.phase = "actions";
@@ -647,3 +727,25 @@ it("双人局后手以前必须放置影响力，复盘保留当时的提问", (
       ),
     ).toEqual(after);
 });
+
+it.each([false, true])(
+  "旧局跨版本保存后继续人机行动和回放，感染者 %s",
+  (oripathy) => {
+    let state = createGame(seats, { seed: 442, oripathy, expansion: true });
+    const rows: HistoryRow[] = [{ seq: 1, ...snapshotRow("start", state) }];
+    let old = state;
+    for (let i = 0; i < 12; i++) {
+      const player = state.players.find(
+        (p) => getLegalActions(state, p.id).length,
+      )!;
+      const command = chooseBotCommand(projectView(state, player.id))!;
+      state = applyCommand(state, player.id, command);
+      const row = commandRow(state, player.id, command);
+      if (i < 6) row.body = row.body.replace('"v0.34-settle"', '"v0.33.2-fan"');
+      rows.push({ ...row, seq: rows.length + 1 });
+      if (i === 5) old = state = JSON.parse(JSON.stringify(state));
+    }
+    expect(rebuild(rows, state, old.log.length)).toEqual(old);
+    expect(rebuild(rows, state, state.log.length)).toEqual(state);
+  },
+);
