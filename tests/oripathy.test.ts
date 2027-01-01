@@ -27,6 +27,12 @@ import {
 import type { GameState, Step } from "../packages/rules/src/types.ts";
 import { chooseBotAction } from "../packages/rules/src/bot.ts";
 import { dilemmaDescription } from "../packages/rules/src/oripathy-experts.ts";
+import {
+  commandRow,
+  rebuild,
+  snapshotRow,
+  reviewView,
+} from "../apps/server/src/history.ts";
 
 const players = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `企业家 ${i}` }));
@@ -1644,4 +1650,157 @@ describe("马丁图纸选择", () => {
       new Set(["o-urban-red@p0-0", "o-urban-blue@p0-0"]),
     );
   });
+});
+
+describe("图纸叠放与新兴建筑群的落点", () => {
+  const ability = { type: "ability", action: "dilemma:5:quick" } as const;
+  function research(plan: string[], market: string[]) {
+    const s = fixture();
+    s.oripathy!.expert = true;
+    const e = s.players[0].oripathy!;
+    e.entrepreneur = "martin";
+    e.dilemmas = [{ round: 5, side: "A", used: false, marker: true }];
+    e.blueprint = plan;
+    s.market = market;
+    return s;
+  }
+
+  it.each([
+    { plans: [], card: "quarry-yellow@0" },
+    { plans: ["o-urban-yellow@0"], card: "quarry-red@0" },
+    { plans: ["o-urban-yellow@0"], card: "core@0" },
+  ])("马丁 5A 无同色配对时不能直接置底 $card", ({ plans, card }) => {
+    const s = research(plans, [card]);
+    expect(getLegalActions(s, "p0").map((a) => a.command)).not.toContainEqual(
+      ability,
+    );
+    expect(() => applyCommand(s, "p0", ability)).toThrow();
+    expect(s.players[0].oripathy!.dilemmas[0].used).toBe(false);
+  });
+
+  it("马丁 5A 只列合法同色组合，盖好后必须置底", () => {
+    const s = research(
+      ["o-urban-yellow@0"],
+      ["quarry-yellow@0", "quarry-red@1"],
+    );
+    const first = applyCommand(s, "p0", ability);
+    expect(first.decision?.kind).toBe("o:blueprint-stack");
+    expect(first.decision?.options.map((o) => o.id)).toEqual([
+      "quarry-yellow@0|o-urban-yellow@0",
+    ]);
+    const next = choose(first);
+    expect(next.market[0]).toBe("o-urban-yellow@0");
+    expect(next.decision?.kind).toBe("market-remove");
+    expect(next.decision?.options.some((o) => o.id === "skip")).toBe(false);
+    const result = choose(next, "o-urban-yellow@0");
+    expect(result.market).toContain("quarry-yellow@0");
+    expect(result.facilityDeck.at(-1)).toBe("o-urban-yellow@0");
+  });
+
+  it.each([undefined, true, 2] as const)(
+    "马丁 5A 历史格式 %s 在叠放前保存，换端读档后置底，复盘保留原有选项",
+    (version) => {
+      const start = research(
+        ["o-urban-yellow@0"],
+        ["quarry-yellow@0", "quarry-red@1"],
+      );
+      const first = applyCommand(
+        {
+          ...start,
+          ...(version !== 2 ? { legacyPhonePlacement: true } : {}),
+          ...(!version ? { legacyPhoneEffects: true } : {}),
+        },
+        "p0",
+        ability,
+      );
+      delete first.legacyPhonePlacement;
+      delete first.legacyPhoneEffects;
+      const row = commandRow(first, "p0", ability);
+      expect(JSON.parse(row.body).phoneEffects).toBe(2);
+      row.body = JSON.stringify({
+        ...JSON.parse(row.body),
+        phoneEffects: version,
+      });
+      // A pending choice is part of the save. The next command uses current rules.
+      const saved = JSON.parse(snapshotRow("load", first).body) as GameState;
+      const stack = {
+        type: "choose",
+        optionId: "quarry-yellow@0|o-urban-yellow@0",
+      } as const;
+      const after = applyCommand(saved, "p0", stack);
+      expect(after.decision?.kind).toBe(
+        !version ? "o:market-bottom" : "market-remove",
+      );
+      expect(after.decision?.options.some((o) => o.id === "skip")).toBe(
+        !version,
+      );
+      const bottom = { type: "choose", optionId: "quarry-red@1" } as const;
+      const final = applyCommand(after, "p0", bottom);
+      const rows = [
+        snapshotRow("start", start),
+        row,
+        commandRow(after, "p0", stack),
+        commandRow(final, "p0", bottom),
+      ].map((r, i) => ({ ...r, seq: i + 1 }));
+      expect(after.log.length).toBeGreaterThan(first.log.length);
+      const replay = rebuild(rows, final, after.log.length)!;
+      expect(replay.decision).toEqual(after.decision);
+      expect(replay.market).toEqual(after.market);
+      expect(reviewView(replay, "p0").actions).toEqual([]);
+      const done = rebuild(rows, final, final.log.length)!;
+      expect(done.facilityDeck).toEqual(final.facilityDeck);
+      expect(done.players[0].oripathy?.blueprint).toEqual([]);
+      expect(done.legacyPhonePlacement).toBeUndefined();
+      expect(done.legacyPhoneEffects).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "水月 3B 新兴建筑群不占指令卡，城市满格 %s",
+    (full) => {
+      const s = fixture();
+      s.oripathy!.expert = true;
+      const p = s.players[0];
+      p.oripathy!.entrepreneur = "fan-mizuki";
+      p.oripathy!.dilemmas = [
+        { round: 3, side: "B", used: false, marker: false },
+      ];
+      p.instructions = {
+        3: { roles: [], owners: [], resources: [], spent: [], facilities: [] },
+      };
+      p.built = {};
+      for (let i = 0; i < (full ? 12 : 11); i++)
+        p.built[i] = {
+          cardId:
+            i === 1
+              ? "refinery-blue"
+              : i === 5
+                ? "quarry-red"
+                : "quarry-yellow",
+          used: ![1, 3, 4, 5].includes(i),
+        };
+      s.market = ["quarry-red@0"];
+      const result = effect(s, [
+        step("pattern-declare", { pattern: "o-emerging" }),
+      ]);
+      const after = choose(result);
+      expect(after.players[0].wallet.score).toBe(4);
+      if (full) {
+        expect(after.decision?.kind).not.toBe("build");
+        expect(after.market).toEqual(s.market);
+      } else {
+        expect(after.decision?.kind).toBe("build");
+        expect(
+          after.decision!.options.some((o) =>
+            o.id.startsWith("quarry-red@0:11:"),
+          ),
+        ).toBe(true);
+        expect(
+          after
+            .decision!.options.filter((o) => o.id.includes("@"))
+            .every((o) => o.id.split(":")[1] === "11"),
+        ).toBe(true);
+      }
+    },
+  );
 });

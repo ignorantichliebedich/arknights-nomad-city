@@ -3,7 +3,6 @@ import type {
   PlayerView,
 } from "../../../../packages/rules/src/types.ts";
 import { neutralAt } from "../../../../packages/rules/src/fan/pieces.ts";
-import "./CityRoads.css";
 
 // The road and the destination are both cleared. A player's own pieces stay.
 // A skill can displace pieces instead of removing them.

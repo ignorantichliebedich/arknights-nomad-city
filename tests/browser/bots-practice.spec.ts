@@ -16,6 +16,42 @@ import { fixture, clickHandCard } from "./fixtures/table.ts";
 import { clickRoomButton } from "./fixtures/rooms.ts";
 test.use({ actionTimeout: 10000 });
 
+test("补满人机首次被拒后，同一版本仍能重试并开局", async ({ page }) => {
+  let attempts = 0;
+  await page.routeWebSocket("**/ws", (route) => {
+    const server = route.connectToServer();
+    route.onMessage((raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.type === "add-bot" && ++attempts === 1) {
+        route.send(
+          JSON.stringify({
+            type: "error",
+            requestId: message.requestId,
+            message: "请重试入座",
+          }),
+        );
+        return;
+      }
+      server.send(raw);
+    });
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await openHomeLobby(page);
+  await page.getByLabel("企业家昵称").fill("入座重试");
+  await clickRoomButton(page, "创建新房间");
+  const fill = page.getByRole("button", { name: "补满人机并开局" });
+  await fill.click();
+  await expect(page.getByText("请重试入座")).toBeVisible();
+  await page.getByRole("button", { name: "关闭错误提示" }).click();
+  await fill.click();
+  await expect.poll(() => attempts).toBe(4);
+  await expect(page.locator(".assembly-fill")).toHaveCount(0);
+  await expect
+    .poll(() => !!readRoom(page.url().split("/").at(-1)!).game)
+    .toBe(true);
+});
+
 function readRoom(id: string) {
   const db = new DatabaseSync(process.env.E2E_DATABASE_PATH!, {
     readOnly: true,
@@ -71,10 +107,16 @@ test("大厅添加移除人机，单人开局后人机独立准备并执行回�
   await invitation
     .getByRole("button", { name: "人机同行", exact: false })
     .click();
-  await page.getByRole("button", { name: /添加人机/ }).click();
+  await page
+    .locator(".invitation-pass, dialog")
+    .getByRole("button", { name: /添加人机/ })
+    .click();
   await expect(page.locator(".assembly-seat.occupied")).toHaveCount(2);
   await expect(page.locator(".assembly-seat").nth(1)).toContainText("自动准备");
-  await page.getByRole("button", { name: /添加人机/ }).click();
+  await page
+    .locator(".invitation-pass, dialog")
+    .getByRole("button", { name: /添加人机/ })
+    .click();
   await expect(page.locator(".assembly-seat.occupied")).toHaveCount(3);
   await page
     .getByRole("button", { name: "移除人机企业家 2", exact: true })

@@ -13,7 +13,7 @@ import {
 import { facilityDetail } from "./HubsLeft.tsx";
 import type { CardDetail } from "./enterprise-content.ts";
 
-/** What put the question on the table; the phone's own server adds it. */
+/** What put the question on the table; the server adds it (see choiceSource there). */
 export type ChoiceOrigin = { text: string; owner?: string; why?: string };
 
 /** Left out where the question already names it, and for older saves. */
@@ -50,7 +50,6 @@ function sourceCard(game: PlayerView, origin: ChoiceOrigin): CardDetail | null {
     return {
       title: name,
       sourceLabel,
-      sourceLevel: Number(level),
       image:
         (game.oripathy && oripathyEnterpriseImage(id)) || ENTERPRISE_IMAGES[id],
       text:
@@ -88,20 +87,13 @@ export function ChoiceSource({
   origin,
   game,
   onDetail,
-  compact,
 }: {
   origin: ChoiceOrigin;
   game: PlayerView;
   onDetail: (detail: CardDetail) => void;
-  compact?: boolean;
 }) {
   const card = sourceCard(game, origin);
-  const content = compact ? (
-    <>
-      来源 · {origin.text}
-      {origin.owner && `（${origin.owner}）`}
-    </>
-  ) : (
+  const content = (
     <>
       <i>来源</i>
       <span>

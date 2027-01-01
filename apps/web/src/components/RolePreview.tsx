@@ -3,7 +3,6 @@ import type {
   PlayerView,
 } from "../../../../packages/rules/src/types.ts";
 import { roleConflict, roleOrderNote } from "./role-preview.ts";
-import "./role-preview.css";
 
 /** Compare orders in the two buttons. In the full action window the same
  * information goes beside the selected action, before its confirmation. */

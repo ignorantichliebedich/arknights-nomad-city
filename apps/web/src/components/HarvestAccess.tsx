@@ -1,7 +1,6 @@
 import { RESOURCE_NAMES } from "../../../../packages/rules/src/data.ts";
 import type { PlayerView } from "../../../../packages/rules/src/types.ts";
 import { siteOf } from "./influence-change.ts";
-import "./harvest-access.css";
 
 /** Eligibility at this resource node, not a promise about tolls, later
  * effects, or the extra harvests some cards grant outside the harvest phase. */

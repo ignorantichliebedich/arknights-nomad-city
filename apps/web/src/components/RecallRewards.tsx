@@ -2,8 +2,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { PlayerView } from "../../../../packages/rules/src/types.ts";
 import type { useRoom } from "../network.ts";
 import { assetUrl } from "../resource-media.ts";
-import { haptic } from "../haptics.ts";
-import "./recall-rewards.css";
 
 type Plan = {
   key: string;
@@ -114,7 +112,6 @@ export function useRecallRewards(
     },
     commit: (moves: number) => {
       if (!pending.current) {
-        haptic("tap");
         send(moves);
       }
     },
