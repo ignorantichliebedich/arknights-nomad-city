@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { guestPath } from "../deploy/android/full/host/guest-path.ts";
+import { guestPath, guestRoomPath } from "../deploy/android/full/host/guest-path.ts";
 
 it("手机开房只认写得规矩的地址", () => {
   for (const url of [
@@ -23,4 +23,20 @@ it("手机开房只认写得规矩的地址", () => {
     "",
   ])
     expect(guestPath(url), url).toBeNull();
+});
+const root = "/api/rooms/ABC123";
+it("只转发当前房间的规范路径", () => {
+  for (const tail of ["", "/join", "/history?from=1", "/saves/ab-c_1"])
+    expect(guestRoomPath(root + tail, "ABC123")).toBe(true);
+  for (const tail of [
+    "4",
+    "/../other",
+    "/%2e%2e/other",
+    "/a\\b",
+    "//a",
+    "/%2F",
+    "/./a",
+    "/a#b",
+  ])
+    expect(guestRoomPath(root + tail, "ABC123")).toBe(false);
 });

@@ -102,7 +102,7 @@ const hash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 function validToken(token: string, stored: string) {
   // A seat of an imported game has no credential until somebody claims it.
-  if (stored.length !== 64) return false;
+  if (!/^[a-f0-9]{64}$/i.test(stored)) return false;
   const candidate = hash(token);
   return timingSafeEqual(
     Buffer.from(candidate, "hex"),

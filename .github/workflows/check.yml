@@ -3,6 +3,28 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:ipad
+      - name: Verify music link handoff
+        run: |
+          swiftc deploy/ipad/native/LocalSite.swift deploy/ipad/tests/links/main.swift -o "$RUNNER_TEMP/music-links"
+          "$RUNNER_TEMP/music-links"
+      - name: Build unsigned iPad and iPhone simulators without private media
+        run: |
+          node deploy/ipad/build-web.mjs --source-check
+          node deploy/ipad/build-web.mjs --source-check --iphone
+          for project in ipad/native/NomadPad iphone/native/NomadPhone; do
+            xcodebuild -quiet -project "deploy/$project.xcodeproj" -scheme "${project##*/}" \
+              -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          done
   check:
     runs-on: ubuntu-latest
     steps:

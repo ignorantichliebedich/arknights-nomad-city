@@ -10,3 +10,11 @@ export function guestPath(url: string): string | null {
     return null;
   }
 }
+
+export function guestRoomPath(url: string, room: string): boolean {
+  const path = guestPath(url);
+  if (!path || !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path))
+    return false;
+  const root = "/api/rooms/" + room;
+  return path === root || path.startsWith(root + "/");
+}

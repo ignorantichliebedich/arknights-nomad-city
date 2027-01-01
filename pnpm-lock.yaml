@@ -14,7 +14,7 @@ importers:
         specifier: ^19.2.0
         version: 19.3.0(react@19.3.0)
       ws:
-        specifier: ^8.23.4
+        specifier: 8.23.4
         version: 8.23.4
     devDependencies:
       "@noble/hashes":

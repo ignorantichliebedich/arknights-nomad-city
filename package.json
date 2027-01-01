@@ -1,6 +1,6 @@
 {
   "name": "nomad-city-friends",
-  "version": "0.45.1",
+  "version": "0.46.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,10 +8,18 @@
   },
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "assets:ipad": "node tools/ipad-assets.mjs",
+    "assets:ipad:full": "node tools/ipad-assets.mjs && node tools/import-music.ts --check",
     "dev": "node tools/dev.mjs",
     "client": "node deploy/windows/launcher.mjs --source --client",
     "client:demo": "node deploy/windows/launcher.mjs --source --client --demo",
     "client:manifest": "node tools/client-manifest.ts",
+    "build:iphone": "pnpm assets:ipad:full && node deploy/ipad/build-web.mjs --iphone",
+    "verify:iphone": "pnpm build:iphone && bash deploy/iphone/verify.sh",
+    "build:ipad": "pnpm assets:ipad:full && node deploy/ipad/build-web.mjs",
+    "check:ipad": "tsc --project deploy/ipad/web/tsconfig.json",
+    "verify:ipad": "bash deploy/ipad/verify.sh",
+    "test:ipad": "node deploy/ipad/tests/offline.mjs",
     "build:android:web": "node deploy/android/build-web.mjs",
     "build:android:full": "node deploy/android/full/build-web.mjs",
     "package:android:full": "pnpm build:android:full && node deploy/android/full/build-apk.mjs",
@@ -53,7 +61,7 @@
   "dependencies": {
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "ws": "^8.23.4"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@noble/hashes": "2.0.1",

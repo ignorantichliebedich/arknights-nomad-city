@@ -32,8 +32,6 @@ const packsIn = (text: string) =>
       (m) => m[1] ?? m[2],
     ),
   );
-/** 刚导入、正文还没读进 rooms 的对局：这时看不出它用了哪些卡包。 */
-const unread = new Set<string>();
 let undo: (() => void)[] | null = null;
 let staged: Write[] = [];
 let pending: Write[] = [];
@@ -97,7 +95,6 @@ export async function loadPacks(text: string) {
 }
 
 function tidyPacks(before: number) {
-  if (unread.size) return [];
   const spare = new Set(
     [...packKeys].filter(([, at]) => at < before).map(([hash]) => hash),
   );
@@ -145,8 +142,8 @@ export const peek = (id: string) => rooms.get(id);
 // synchronous cache ahead of disk, so this Worker must not resume or retry.
 export const settled = () => flushing ?? Promise.resolve(true);
 
-/** 网页自己写进来一局（导入）：下次要用时重新读。 */
-export function roomAdded(id: string, replace = false) {
+/** Install the committed snapshot synchronously before any cleanup. History stays lazy. */
+export function roomAdded(id: string, replace: boolean, body: string) {
   if (replace) {
     rooms.delete(id);
     commands.delete(id);
@@ -154,19 +151,10 @@ export function roomAdded(id: string, replace = false) {
     saves.delete(id);
     roomTotal--;
   }
+  rooms.set(id, body);
   loaded.delete(id);
   gone.delete(id);
   roomTotal++;
-  // 打开以前也要和别的对局一样留一份正文，清理卡包时才认得出它在用。读不到就一直不清理。
-  unread.add(id);
-  return done(idb.transaction("rooms").objectStore("rooms").get(id)).then(
-    (body) => {
-      if (body !== undefined && !rooms.has(id) && !gone.has(id))
-        rooms.set(id, body);
-      unread.delete(id);
-    },
-    () => {},
-  );
 }
 
 /** 「我的对局」里删一个存档：不进那一局，直接删。 */
@@ -182,7 +170,6 @@ export async function removeSave(id: string, save: string) {
 /** 「我的对局」里删一整局：进度、复盘和存档都删，写进手机才算完。 */
 export async function removeRoom(id: string) {
   gone.add(id);
-  unread.delete(id);
   loaded.add(id);
   if (
     rooms.delete(id) ||

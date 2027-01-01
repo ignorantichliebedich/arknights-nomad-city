@@ -309,39 +309,35 @@ export type Library<Env> = {
 /** Shared by everything one step works out, so no card can stall the table. */
 export type Fuel = { left: number };
 
-/** Most items one list may hold. */
 export const LIST_LIMIT = 600;
-const TEXT_LIMIT = 2000;
-/** Nested lists and records count every time they appear, as when saved. */
-const SIZE_LIMIT = 50_000;
-/** What a value would take written out, or more than the limit. */
-function sizeOf(value: unknown): number {
+export const TEXT_LIMIT = 2_000;
+
+// Count repeated references each time, just as serialization would. Limit
+// traversal before a compact tree of shared references can expand unboundedly.
+export function checkedValue<T>(value: T, fuel: Fuel): T {
   let size = 0;
-  const rest = [value];
-  while (rest.length && size <= SIZE_LIMIT) {
-    const v = rest.pop();
-    size++;
-    if (typeof v === "string") size += v.length >> 5;
-    else if (v && typeof v === "object") {
-      const inner = Array.isArray(v) ? v : Object.values(v);
-      if (inner.length > SIZE_LIMIT) return inner.length;
-      for (const x of inner) rest.push(x);
+  function visit(item: unknown, depth: number) {
+    if (depth > 100 || ++size > 50_000) throw new PackError("嵌套内容太多");
+    if (typeof item === "string") {
+      if (item.length > TEXT_LIMIT) throw new PackError("文字太长");
+      size += item.length;
+      if (size > 50_000) throw new PackError("嵌套内容太多");
+    } else if (item && typeof item === "object") {
+      if (Array.isArray(item)) {
+        if (item.length > LIST_LIMIT) throw new PackError("一组里的东西太多");
+        for (const child of item) visit(child, depth + 1);
+      } else {
+        const keys = Object.keys(item);
+        if (keys.length > LIST_LIMIT) throw new PackError("记录里的字段太多");
+        for (const key of keys) {
+          visit(key, depth + 1);
+          visit((item as Record<string, unknown>)[key], depth + 1);
+        }
+      }
     }
   }
-  return size;
-}
-/** Holds what a formula makes to a size a table can carry. */
-function bounded<T>(value: T, fuel: Fuel): T {
-  if (typeof value === "string") {
-    if (value.length > TEXT_LIMIT) throw new PackError("文字太长");
-  } else if (value && typeof value === "object") {
-    if (Array.isArray(value) && value.length > LIST_LIMIT)
-      throw new PackError("一组里的东西太多");
-    const size = sizeOf(value);
-    if (size > SIZE_LIMIT) throw new PackError("一组里的东西太多");
-    // Looking through a large value is work too.
-    fuel.left -= size >> 6;
-  }
+  visit(value, 0);
+  if ((fuel.left -= size - 1) < 0) throw new PackError("要算的东西太多");
   return value;
 }
 
@@ -353,6 +349,9 @@ export function evaluate<Env extends { fuel: Fuel }>(
 ): any {
   const run = (node: Ast, vars: Scope): any => {
     if (--env.fuel.left < 0) throw new PackError("要算的东西太多");
+    return checkedValue(compute(node, vars), env.fuel);
+  };
+  const compute = (node: Ast, vars: Scope): any => {
     switch (node[0]) {
       case "lit":
         return node[1];
@@ -361,15 +360,9 @@ export function evaluate<Env extends { fuel: Fuel }>(
           ? vars[node[1]]
           : library.value(env, node[1]);
       case "list":
-        return bounded(
-          node[1].map((v) => run(v, vars)),
-          env.fuel,
-        );
+        return node[1].map((v) => run(v, vars));
       case "rec":
-        return bounded(
-          Object.fromEntries(node[1].map(([k, v]) => [k, run(v, vars)])),
-          env.fuel,
-        );
+        return Object.fromEntries(node[1].map(([k, v]) => [k, run(v, vars)]));
       case "get": {
         const target = run(node[1], vars);
         if (target && typeof target === "object" && !Array.isArray(target))
@@ -386,13 +379,10 @@ export function evaluate<Env extends { fuel: Fuel }>(
         return fn;
       }
       case "call":
-        return bounded(
-          library.call(
-            env,
-            node[1],
-            node[2].map((v) => run(v, vars)),
-          ),
-          env.fuel,
+        return library.call(
+          env,
+          node[1],
+          node[2].map((v) => run(v, vars)),
         );
       case "un": {
         const v = run(node[2], vars);
@@ -410,9 +400,13 @@ export function evaluate<Env extends { fuel: Fuel }>(
           comparison(a, op, b);
         switch (op) {
           case "+":
-            if (Array.isArray(a)) return bounded(a.concat(b), env.fuel);
+            if (Array.isArray(a)) {
+              if (a.length + (Array.isArray(b) ? b.length : 1) > LIST_LIMIT)
+                throw new PackError("一组里的东西太多");
+              return a.concat(b);
+            }
             return typeof a === "string" || typeof b === "string"
-              ? bounded(`${a ?? ""}${b ?? ""}`, env.fuel)
+              ? `${a ?? ""}${b ?? ""}`
               : Number(a) + Number(b);
           case "-":
             return Number(a) - Number(b);

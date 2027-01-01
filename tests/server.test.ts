@@ -109,6 +109,36 @@ async function client(
   return { ws, next, frames };
 }
 describe("房间服务", () => {
+  it("导入局未认领席位不阻断凭证检查和我的对局", async () => {
+    const { app, url } = await start();
+    const { room: view, token } = (
+      await post(url + "/api/rooms", { name: "房主" })
+    ).body;
+    const room = app.store.get(view.id)!;
+    const guest = {
+      id: randomUUID(),
+      name: "访客",
+      tokenHash: "",
+      ready: true,
+    };
+    room.seats.unshift(guest);
+    room.game = createGame(room.seats, { seed: 12 });
+    app.store.save(room);
+    const reply = await post(
+      url + "/api/rooms/" + room.id + "/join",
+      { name: "访客" },
+      { Authorization: "Bearer " + randomUUID() },
+    );
+    expect(reply.status).toBe(409);
+    expect(reply.body.claimable).toContainEqual({
+      id: guest.id,
+      name: guest.name,
+    });
+    const games = await post(url + "/api/games", {
+      seats: [{ id: room.id, token }],
+    });
+    expect(games.body.games).toHaveLength(1);
+  });
   it("首次中英文问候只触发一轮错峰答复，重连与服务重启不重发", async () => {
     const db = join(mkdtempSync(join(tmpdir(), "nomad-hello-")), "test.sqlite");
     const first = await start(db, { botDelayMs: 60000 });
@@ -623,6 +653,8 @@ describe("房间服务", () => {
       .poll(
         () =>
           second.app.store.get(room.id)!.game!.parallel!.players[bot.id].ready,
+          // The new host must cold-start its worker pool after reconnect.
+          { timeout: 10_000 },
       )
       .toBe(true);
     expect(
