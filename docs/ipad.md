@@ -31,7 +31,7 @@ open deploy/ipad/native/NomadPad.xcodeproj
 
 ## 共享代码审查与回归
 
-2026-12-30 在提交 `066ce7f` 修复 R1–R7。iPad 和 iPhone 共用规则、房间服务和离线存储。表内的 Node 依赖只用于服务端，应用内使用本地通信实现。
+2026-12-30 在提交 `066ce7f` 修复 R1–R7。iPad、iPhone 和 Mac 共用规则、房间服务和离线存储。表内的 Node 依赖只用于服务端，应用内使用本地通信实现。
 
 | 编号 | 修复 | 验证结果 |
 |---|---|---|
@@ -51,9 +51,15 @@ pnpm check
 node deploy/android/full/tests/services.mjs
 ```
 
-构建对应客户端后，在 macOS 受限环境中先为 Chrome 申请沙箱外执行权限，使用独立临时配置运行 `node deploy/ipad/tests/import-packs.mjs`。验证 iPhone 时在命令前加 `NOMAD_TEST_CLIENT=iphone`。测试只调整临时测试环境里离线服务的时钟，用于模拟卡包过期。
+构建对应客户端后，在 macOS 受限环境中先为 Chrome 申请沙箱外执行权限，使用独立临时配置运行 `node deploy/ipad/tests/import-packs.mjs`。验证 iPhone 或 Mac 时，在命令前分别加 `NOMAD_TEST_CLIENT=iphone` 或 `NOMAD_TEST_CLIENT=mac`。测试只调整临时测试环境里离线服务的时钟，用于模拟卡包过期。
 
 ## 回归
+
+> **自动化测试前先检查 Chrome 启动权限**
+>
+> `pnpm test:ipad`、`pnpm verify:ipad` 和 `verify.sh` 的网页及完整回归会启动 Chrome。在 macOS 受限沙箱中用 Playwright 启动 Chrome 时，图形服务访问可能被拒绝，导致浏览器启动即闪退。即便使用无头模式，也应在首次启动前为该测试命令申请沙箱外执行权限，获批后再运行。不要先在沙箱内试跑或反复重试。
+>
+> 使用 Playwright 默认的独立临时浏览器配置，测试结束后关闭浏览器。不要复用日常 Chrome 用户目录或关闭系统安全保护。若未获批，跳过浏览器测试并注明未验证项，继续执行不依赖 Chrome 的检查。
 
 - `bash deploy/ipad/verify.sh --web` 检查素材、类型、构建产物和 Chrome 离线启动。
 - `pnpm verify:ipad` 追加模拟器检查。用 `IPAD_SIMULATOR` 指定专用测试模拟器，避免测试影响日常存档。

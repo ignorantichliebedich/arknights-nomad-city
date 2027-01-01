@@ -25,6 +25,12 @@ jobs:
             xcodebuild -quiet -project "deploy/$project.xcodeproj" -scheme "${project##*/}" \
               -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
           done
+      - name: Build unsigned macOS app without private media
+        run: |
+          node deploy/ipad/build-web.mjs --source-check --mac
+          node deploy/mac/icon.mjs
+          xcodebuild -quiet -project deploy/mac/native/NomadMac.xcodeproj -scheme NomadMac \
+            -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
   check:
     runs-on: ubuntu-latest
     steps:
